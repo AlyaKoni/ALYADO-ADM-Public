@@ -32,35 +32,81 @@
     ---------- -------------------- ----------------------------
     07.11.2026 Konrad Brunner       Initial Version
     07.11.2026 Konrad Brunner       Added subscription deactivation warnings at the end
+    17.11.2026 Konrad Brunner       Fixed validateMoveResources call (source resource group via ResourceId, targetResourceGroup in body) and added target resource group check with interactive creation prompt before validation
+    17.11.2026 Konrad Brunner       Added run modes Prepare (sync permissions, providers, create/sync target RGs, validate) and Move (effective migration); validation prints per-resource error details from ErrorDetails; removed the interactive target resource group creation prompt
+    17.11.2026 Konrad Brunner       Fixed New-AzRoleAssignment calls: RoleDefinitionId expects the role definition GUID, not the full ARM role definition path
+    17.11.2026 Konrad Brunner       Provider registration check per resource group location (Get-AzResourceProvider -Location, first entry) instead of the unfiltered multi-entry result
+    17.11.2026 Konrad Brunner       Move mode executes the post-move fix scripts (audit logging, Defender, data collection rules, alerts) as child processes once all resource groups were moved, and warns about the DCR associations to renew manually
+    17.11.2026 Konrad Brunner       Empty resource groups: no move/validate attempt anymore (InvalidResourceId); Prepare creates/syncs the target, Move skips them with status EmptyNothingToMove and they do not block the post-move step
+    17.11.2026 Konrad Brunner       Added read-only old subscription reference scan in Move mode (Resource Graph query, web/function app settings, automation runbook contents) with findings output and JSON export
+    17.11.2026 Konrad Brunner       Post-move scripts: pre-install their modules in the parent, mirror and log their output, print the output tail on failure; summary is the last output again
+    17.11.2026 Konrad Brunner       Prepare mode ignores DryRun and always executes (all prepare operations are idempotent and non-destructive); removed the prepare dry run branches
+    17.11.2026 Konrad Brunner       Replaced the per resource group provider registration with a subscription wide provider sync from SubOld to SubNew (new Step 3, batch registration with polling)
+    17.11.2026 Konrad Brunner       Fixed Resource Graph scan: Search-AzGraph returns a response wrapper object, the data rows are read from its Data property (-First 1000)
 
 #>
 
 <#
 .SYNOPSIS
-Moves all resource groups from one Azure subscription (SubOld) to another (SubNew), preserving RBAC role assignments and delete locks.
+Moves all resource groups from one Azure subscription (SubOld) to another (SubNew) in two run modes (Prepare/Move), preserving RBAC role assignments, tags and delete locks.
 
 .DESCRIPTION
 The Move-Subscription.ps1 script migrates resource groups from a source subscription (SubOld) to a
-target subscription (SubNew) of the same tenant, resource group by resource group:
+target subscription (SubNew) of the same tenant. The migration runs in two modes: first -Mode
+Prepare, then -Mode Move.
 
-1. All role assignments on the subscription scope of SubOld are copied to SubNew.
-2. All resource groups of SubOld are inventoried: resource locks and RBAC role assignments are
-   collected and exported to a JSON inventory file (written to the log directory before any
-   change happens).
-3. For each resource group:
-   a. All delete locks (level CanNotDelete) are removed, because they block the move. Other lock
-      levels (ReadOnly) are kept and reported - they may block the move too.
-   b. The move is validated upfront using Invoke-AzResourceAction with the action
-      validateMoveResources. Not all Azure resource types support moves between subscriptions.
-   c. All resources of the resource group are moved with Move-AzResource to a resource group of
-      the same name in SubNew.
-   d. RBAC is verified on the target: role assignments from the inventory that are missing on the
-      new scope are recreated.
-   e. The removed delete locks are recreated on the new scope.
+Both modes:
+1. All role assignments on the subscription scope of SubOld are copied to SubNew (idempotent).
+2. All resource groups of SubOld are inventoried: location, tags, resource locks and RBAC role
+   assignments are collected and exported to a JSON inventory file (written to the log directory
+   before any change happens).
+3. All resource providers registered in SubOld are synced to SubNew: the missing registrations
+   are fired as a batch and awaited with polling (cross subscription moves and the
+   monitoring/security configuration fail on unregistered providers, e.g. Microsoft.Insights).
+   In a Move dry run the missing providers are only listed.
 
-The script defaults to DryRun mode ($true): all read-only steps (inventory, move validation) are
-executed and every change is only logged as a "would" action. Use -DryRun $false to execute the
-real migration.
+Mode Prepare (run first), for each resource group:
+4a. The target resource group of the same name is created in SubNew (location and tags of the
+    source resource group) or, if it already exists, its tags are synced.
+4b. Role assignments on the resource group scope are synced to the target resource group.
+4c. The move is validated upfront using Invoke-AzResourceAction with the action
+    validateMoveResources, including the per-resource validation error details returned by the
+    service. Not all Azure resource types support moves between subscriptions.
+
+Mode Move (run after a successful Prepare), for each resource group:
+4a. All delete locks (level CanNotDelete) are removed, because they block the move. Other lock
+    levels (ReadOnly) are kept and reported - they may block the move too.
+4b. The move is validated upfront (including the per-resource error details). The target resource
+    group must exist in SubNew, which is created by Mode Prepare.
+4c. All resources of the resource group are moved with Move-AzResource to a resource group of
+    the same name in SubNew.
+4d. RBAC is verified on the target: role assignments from the inventory that are missing on the
+    new scope are recreated.
+4e. The removed delete locks are recreated on the new scope.
+5. After the migration completed (all resource groups moved, none left to move), the post-move
+   fix scripts are executed as separate child
+   processes: tenant and subscription audit logging, Defender onboarding, monitoring data
+   collection rules, alert action groups, Log Analytics security and standard alerts, resource
+   health alerts and service health alerts. In a Move dry run these scripts are only announced
+   ("would run"). Data collection rule associations are NOT renewed by these scripts; the
+   script warns that they must be re-created manually.
+6. After the post-move fixes, SubNew is scanned READ-ONLY for remaining references to the old
+   subscription (the script changes nothing): an Azure Resource Graph query over properties,
+   identity and tags of all resources (note: Resource Graph may truncate very large properties
+   payloads), the SiteConfig.AppSettings of all web and function apps and the contents of all
+   automation runbooks (matched line numbers only, contents are never printed). Findings are
+   printed and exported as a JSON file next to the inventory file. In a Move dry run the scan
+   is only announced.
+
+Empty resource groups can't be moved (ARM only moves resources, not resource groups themselves).
+Mode Prepare creates/syncs the equivalent empty target resource group in SubNew, and Mode Move
+skips empty resource groups with the status EmptyNothingToMove; the empty source resource group
+is removed together with SubOld.
+
+Mode Move defaults to DryRun mode ($true): every change is only logged as a "would" action; use
+-DryRun $false to execute the migration. Mode Prepare ignores -DryRun and always executes for
+real, because all its operations are idempotent and non-destructive, and a dry run could not
+perform a meaningful move validation (the target resource groups wouldn't exist yet).
 
 .PARAMETER SubOld
 Subscription ID (GUID) or exact subscription name of the source subscription.
@@ -68,9 +114,19 @@ Subscription ID (GUID) or exact subscription name of the source subscription.
 .PARAMETER SubNew
 Subscription ID (GUID) or exact subscription name of the target subscription.
 
+.PARAMETER Mode
+Prepare: syncs subscription and resource group permissions, syncs all registered resource
+providers from SubOld to SubNew, creates/syncs the target resource groups and validates the
+moves. Run this mode first.
+Move: executes the effective migration (remove delete locks, validate, move the resources,
+restore RBAC and delete locks). Requires a completed real Prepare run.
+
 .PARAMETER DryRun
-$true (default): only read-only operations, all changes are logged but not executed.
-$false: the migration is executed for real.
+$true (default): only read-only operations, all changes are logged but not executed. This only
+applies to Mode Move. Mode Prepare ignores -DryRun and always executes for real, because all
+prepare operations are idempotent and non-destructive, and a dry run could not perform a
+meaningful move validation (the target resource groups wouldn't exist yet).
+$false: the operations of the selected mode are executed for real.
 
 .PARAMETER PassThru
 $true: returns a report object with all inventoried, copied, moved, restored and failed items.
@@ -84,13 +140,19 @@ None by default. With -PassThru $true a report object is returned. A transcript 
 inventory file are written in every case.
 
 .EXAMPLE
-PS> .\Move-Subscription.ps1 -SubOld "00000000-0000-0000-0000-000000000000" -SubNew "11111111-1111-1111-1111-111111111111"
+PS> .\Move-Subscription.ps1 -SubOld "Old Subscription" -SubNew "New Subscription" -Mode Prepare
 
-Runs a dry run: copies nothing, inventories locks and RBAC, validates all moves and logs every
-action that a real run would perform.
+Runs the preparation for real (Prepare ignores -DryRun): creates/syncs the target resource
+groups (location, tags, RBAC), syncs the registered resource providers from SubOld to SubNew and
+validates all moves, printing per-resource validation error details.
 
 .EXAMPLE
-PS> .\Move-Subscription.ps1 -SubOld "Old Subscription" -SubNew "New Subscription" -DryRun $false -PassThru $true
+PS> .\Move-Subscription.ps1 -SubOld "Old Subscription" -SubNew "New Subscription" -Mode Move
+
+Runs a move dry run: validates all moves and logs every action the real migration would perform.
+
+.EXAMPLE
+PS> .\Move-Subscription.ps1 -SubOld "Old Subscription" -SubNew "New Subscription" -Mode Move -DryRun $false -PassThru $true
 
 Executes the real migration and returns the report object.
 
@@ -107,6 +169,9 @@ Param(
     [string]$SubOld,
     [Parameter(Mandatory = $true)]
     [string]$SubNew,
+    [Parameter(Mandatory = $true)]
+    [ValidateSet("Prepare", "Move")]
+    [string]$Mode,
     [bool]$DryRun = $true,
     [bool]$PassThru = $false
 )
@@ -121,6 +186,15 @@ Start-Transcript -Path "$($AlyaLogs)\scripts\azure\Move-Subscription-$($AlyaTime
 Write-Host "Checking modules" -ForegroundColor $CommandInfo
 Install-ModuleIfNotInstalled "Az.Accounts"
 Install-ModuleIfNotInstalled "Az.Resources"
+Install-ModuleIfNotInstalled "Az.ResourceGraph"
+Install-ModuleIfNotInstalled "Az.Websites"
+Install-ModuleIfNotInstalled "Az.Automation"
+# Modules of the post-move scripts: checked/installed here already, so a post-move script
+# can't fail updating a module that is already loaded in its own session
+Install-ModuleIfNotInstalled "Az.Monitor"
+Install-ModuleIfNotInstalled "Az.OperationalInsights"
+Install-ModuleIfNotInstalled "Az.Security"
+Install-ModuleIfNotInstalled "Az.Storage"
 
 # Logins
 LoginTo-Az
@@ -206,6 +280,176 @@ function Get-LockScopeFromLockId
     return $LockId.Substring(0, $idx)
 }
 
+function Get-JsonPropertyValue
+{
+    [CmdletBinding()]
+    Param(
+        [Parameter(Mandatory = $false)]
+        [AllowNull()]
+        [object]$InputObject,
+        [Parameter(Mandatory = $true)]
+        [string]$Name
+    )
+    if ($null -eq $InputObject)
+    {
+        return $null
+    }
+    $property = $InputObject.PSObject.Properties[$Name]
+    if ($null -eq $property)
+    {
+        return $null
+    }
+    return $property.Value
+}
+
+function Get-MoveValidationErrorDetails
+{
+    [CmdletBinding()]
+    Param(
+        [Parameter(Mandatory = $false)]
+        [AllowNull()]
+        [string]$ErrorDetailsMessage
+    )
+    $detailEntries = [System.Collections.Generic.List[object]]::new()
+    if ([string]::IsNullOrWhiteSpace($ErrorDetailsMessage))
+    {
+        return $detailEntries
+    }
+    $parsedJson = $null
+    try
+    {
+        $parsedJson = $ErrorDetailsMessage | ConvertFrom-Json
+    }
+    catch
+    {
+        return $detailEntries
+    }
+    $rootError = Get-JsonPropertyValue -InputObject $parsedJson -Name "error"
+    if ($null -eq $rootError)
+    {
+        $rootError = $parsedJson
+    }
+    $detailQueue = [System.Collections.Generic.Queue[object]]::new()
+    $rootDetails = Get-JsonPropertyValue -InputObject $rootError -Name "details"
+    if ($null -ne $rootDetails)
+    {
+        foreach ($rootDetail in @($rootDetails))
+        {
+            $detailQueue.Enqueue($rootDetail)
+        }
+    }
+    while ($detailQueue.Count -gt 0)
+    {
+        $currentEntry = $detailQueue.Dequeue()
+        if ($null -eq $currentEntry)
+        {
+            continue
+        }
+        $entryCode = [string](Get-JsonPropertyValue -InputObject $currentEntry -Name "code")
+        $entryMessage = [string](Get-JsonPropertyValue -InputObject $currentEntry -Name "message")
+        $entryTarget = [string](Get-JsonPropertyValue -InputObject $currentEntry -Name "target")
+        if (-Not [string]::IsNullOrWhiteSpace($entryCode) -Or -Not [string]::IsNullOrWhiteSpace($entryMessage))
+        {
+            $detailEntries.Add([PSCustomObject]@{
+                Code    = $entryCode
+                Message = $entryMessage
+                Target  = $entryTarget
+            })
+        }
+        $nestedDetails = Get-JsonPropertyValue -InputObject $currentEntry -Name "details"
+        if ($null -ne $nestedDetails)
+        {
+            foreach ($nestedDetail in @($nestedDetails))
+            {
+                $detailQueue.Enqueue($nestedDetail)
+            }
+        }
+    }
+    return $detailEntries
+}
+
+function Invoke-MoveValidationStep
+{
+    [CmdletBinding()]
+    Param(
+        [Parameter(Mandatory = $true)]
+        [string]$RgName,
+        [Parameter(Mandatory = $true)]
+        [string]$RgScopeOld,
+        [Parameter(Mandatory = $true)]
+        [string]$RgScopeNew,
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [string[]]$ResourceIds,
+        [Parameter(Mandatory = $true)]
+        [object]$RgReport,
+        [Parameter(Mandatory = $true)]
+        [object]$Report
+    )
+    Write-Host "  Validating move of $($ResourceIds.Count) resource(s) to SubNew" -ForegroundColor $CommandInfo
+    $moveParameters = @{
+        resources           = $ResourceIds
+        targetResourceGroup = $RgScopeNew
+    }
+    try
+    {
+        $null = Invoke-AzResourceAction -ResourceId $RgScopeOld -Action "validateMoveResources" -ApiVersion "2021-04-01" -Parameters $moveParameters -Force -ErrorAction Stop
+        $RgReport.ValidationOk = $true
+        Write-Host "  Validation succeeded - all resource types support the move" -ForegroundColor Green
+    }
+    catch
+    {
+        $RgReport.ValidationMessage = $_.Exception.Message
+        Write-Host "  ERROR: move validation failed: $($_.Exception.Message)" -ForegroundColor Red
+        $errorDetailsMessage = $null
+        if ($null -ne $_.ErrorDetails)
+        {
+            $errorDetailsMessage = "$($_.ErrorDetails.Message)"
+        }
+        $validationDetails = @(Get-MoveValidationErrorDetails -ErrorDetailsMessage $errorDetailsMessage)
+        if ($validationDetails.Count -eq 0)
+        {
+            Write-Host "    No validation error details returned by the service" -ForegroundColor Yellow
+        }
+        foreach ($detail in $validationDetails)
+        {
+            $detailLine = ""
+            if (-Not [string]::IsNullOrWhiteSpace($detail.Code))
+            {
+                $detailLine = "[$($detail.Code)] "
+            }
+            if (-Not [string]::IsNullOrWhiteSpace($detail.Target))
+            {
+                $detailLine += "$($detail.Target): "
+            }
+            $detailLine += $detail.Message
+            $null = $RgReport.ValidationErrors.Add($detailLine)
+            $null = $Report.Errors.Add("Resource group '$($RgName)': validation error detail: $($detailLine)")
+            Write-Host "    DETAIL: $($detailLine)" -ForegroundColor Red
+        }
+    }
+}
+
+function Get-ReferenceMatchSnippet
+{
+    [CmdletBinding()]
+    Param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string]$Text,
+        [Parameter(Mandatory = $true)]
+        [string]$Pattern
+    )
+    $matchIndex = $Text.IndexOf($Pattern, [System.StringComparison]::OrdinalIgnoreCase)
+    if ($matchIndex -lt 0)
+    {
+        return ""
+    }
+    $snippetStart = [Math]::Max(0, $matchIndex - 20)
+    $snippetLength = [Math]::Min($Text.Length - $snippetStart, $Pattern.Length + 40)
+    return "..." + $Text.Substring($snippetStart, $snippetLength) + "..."
+}
+
 # =============================================================
 # Resolving subscriptions
 # =============================================================
@@ -237,26 +481,39 @@ if ($oldSub.TenantId -ne $newSub.TenantId)
     Stop-Transcript
     Exit 1
 }
-if ($DryRun)
+if ($Mode -eq "Prepare")
 {
-    Write-Host "Running in DRY RUN mode - read-only operations only, no changes will be made" -ForegroundColor Yellow
+    if ($DryRun)
+    {
+        Write-Host "Prepare mode ignores -DryRun: all prepare operations are idempotent and non-destructive, and a dry run could not perform a meaningful move validation. Running for real." -ForegroundColor Yellow
+    }
+    $DryRun = $false
+    Write-Host "Running in REAL PREPARE mode - target resource groups will be created/synced, permissions copied and required providers registered!" -ForegroundColor Yellow
+}
+elseif ($DryRun)
+{
+    Write-Host "Running in DRY RUN mode (MOVE) - read-only operations only, no changes will be made" -ForegroundColor Yellow
 }
 else
 {
-    Write-Host "Running in REAL mode - role assignments will be copied, delete locks removed and resource groups moved!" -ForegroundColor Red
+    Write-Host "Running in REAL MOVE mode - role assignments will be copied, delete locks removed and resource groups moved!" -ForegroundColor Yellow
 }
 
 $subScopeOld = "/subscriptions/$($oldSub.Id)"
 $subScopeNew = "/subscriptions/$($newSub.Id)"
-$roleDefinitionPrefix = "/providers/Microsoft.Authorization/roleDefinitions/"
 
 $report = [PSCustomObject]@{
     Timestamp                   = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
     DryRun                      = $DryRun
+    Mode                        = $Mode
     SubOld                      = "$($oldSub.Name) ($($oldSub.Id))"
     SubNew                      = "$($newSub.Name) ($($newSub.Id))"
     SubscriptionRoleAssignments = [System.Collections.Generic.List[object]]::new()
     ResourceGroups              = [System.Collections.Generic.List[object]]::new()
+    ProvidersRegistered         = [System.Collections.Generic.List[string]]::new()
+    ProvidersFailed             = [System.Collections.Generic.List[string]]::new()
+    PostMoveScripts             = [System.Collections.Generic.List[object]]::new()
+    ReferenceFindings           = [System.Collections.Generic.List[object]]::new()
     Errors                      = [System.Collections.Generic.List[string]]::new()
 }
 
@@ -297,7 +554,7 @@ foreach ($assignment in $subAssignments)
     {
         $newParams = @{
             ObjectId         = $assignment.ObjectId
-            RoleDefinitionId = "$($subScopeNew)$($roleDefinitionPrefix)$($roleGuid)"
+            RoleDefinitionId = $roleGuid
             Scope            = $subScopeNew
         }
         if ($assignment.CanDelegate)
@@ -415,6 +672,8 @@ foreach ($rg in $rgs)
     $rgInventory.Add([PSCustomObject]@{
         ResourceGroupName  = $rgName
         ResourceGroupScope = $rgScopeOld
+        Location           = $rg.Location
+        Tags               = $rg.Tags
         Locks              = $lockEntries
         RoleAssignments    = $assignmentEntries
     })
@@ -425,6 +684,7 @@ $inventoryPath = "$($AlyaLogs)\scripts\azure\Move-Subscription-$($AlyaTimeString
 $inventoryExport = [PSCustomObject]@{
     Timestamp                   = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
     DryRun                      = $DryRun
+    Mode                        = $Mode
     SubOld                      = "$($oldSub.Name) ($($oldSub.Id))"
     SubNew                      = "$($newSub.Name) ($($newSub.Id))"
     SubscriptionRoleAssignments = @($subAssignments | ForEach-Object {
@@ -441,13 +701,125 @@ $inventoryExport = [PSCustomObject]@{
 }
 $inventoryExport | ConvertTo-Json -Depth 10 | Out-File -FilePath $inventoryPath -Encoding UTF8
 Write-Host "  Inventory exported to $($inventoryPath)" -ForegroundColor $CommandInfo
+$referenceScanPath = ""
 
 # =============================================================
-# Step 3: Move resource groups (delete locks, validate, move, verify RBAC, restore locks)
+# Step 3: Resource provider sync (SubOld -> SubNew)
 # =============================================================
 
 Write-Host "`n=====================================================" -ForegroundColor $CommandInfo
-Write-Host "Step 3: Moving resource groups" -ForegroundColor $CommandInfo
+Write-Host "Step 3: Resource provider sync" -ForegroundColor $CommandInfo
+Write-Host "=====================================================" -ForegroundColor $CommandInfo
+
+Set-AzContext -SubscriptionId $oldSub.Id | Out-Null
+$sourceProviders = @(Get-AzResourceProvider -ListAvailable | Where-Object { $_.RegistrationState -eq "Registered" } | ForEach-Object { $_.ProviderNamespace } | Sort-Object -Unique)
+Write-Host "  Found $($sourceProviders.Count) registered resource provider(s) in SubOld" -ForegroundColor $CommandInfo
+
+Set-AzContext -SubscriptionId $newSub.Id | Out-Null
+$targetProviderStates = @{}
+foreach ($targetProvider in @(Get-AzResourceProvider -ListAvailable))
+{
+    $targetProviderStates[$targetProvider.ProviderNamespace] = "$($targetProvider.RegistrationState)"
+}
+$missingProviders = [System.Collections.Generic.List[string]]::new()
+foreach ($sourceProvider in $sourceProviders)
+{
+    $targetProviderState = "unknown"
+    if ($targetProviderStates.ContainsKey($sourceProvider))
+    {
+        $targetProviderState = $targetProviderStates[$sourceProvider]
+    }
+    if ($targetProviderState -ne "Registered")
+    {
+        $missingProviders.Add($sourceProvider)
+    }
+}
+Write-Host "  $($missingProviders.Count) of them are not registered in SubNew yet" -ForegroundColor $CommandInfo
+
+if ($missingProviders.Count -gt 0)
+{
+    if ($DryRun)
+    {
+        Write-Host "  DRY RUN: would register the following provider(s) in SubNew: $($missingProviders -join ", ")" -ForegroundColor Cyan
+    }
+    else
+    {
+        # Firing all registrations first (they run asynchronously), then waiting for them together
+        $pendingProviders = [System.Collections.Generic.List[string]]::new()
+        foreach ($missingProvider in $missingProviders)
+        {
+            try
+            {
+                $null = Register-AzResourceProvider -ProviderNamespace $missingProvider -ErrorAction Stop
+                $pendingProviders.Add($missingProvider)
+            }
+            catch
+            {
+                $null = $report.ProvidersFailed.Add($missingProvider)
+                $providerMessage = "Provider registration failed for '$($missingProvider)': $($_.Exception.Message)"
+                $report.Errors.Add($providerMessage)
+                Write-Host "  ERROR: $($providerMessage)" -ForegroundColor Red
+            }
+        }
+        for ($providerRetry = 0; $providerRetry -lt 40 -And $pendingProviders.Count -gt 0; $providerRetry++)
+        {
+            $currentProviderStates = @{}
+            foreach ($currentProvider in @(Get-AzResourceProvider -ListAvailable))
+            {
+                $currentProviderStates[$currentProvider.ProviderNamespace] = "$($currentProvider.RegistrationState)"
+            }
+            $stillPendingProviders = [System.Collections.Generic.List[string]]::new()
+            foreach ($pendingProvider in $pendingProviders)
+            {
+                $currentProviderState = "unknown"
+                if ($currentProviderStates.ContainsKey($pendingProvider))
+                {
+                    $currentProviderState = $currentProviderStates[$pendingProvider]
+                }
+                if ($currentProviderState -eq "Registered")
+                {
+                    $null = $report.ProvidersRegistered.Add($pendingProvider)
+                    Write-Host "  Provider '$($pendingProvider)' registered in SubNew" -ForegroundColor Green
+                }
+                else
+                {
+                    $stillPendingProviders.Add($pendingProvider)
+                }
+            }
+            $pendingProviders = $stillPendingProviders
+            if ($pendingProviders.Count -gt 0)
+            {
+                Write-Host "  Waiting for $($pendingProviders.Count) provider(s) to register ($($providerRetry + 1)/40) ..." -ForegroundColor $CommandInfo
+                Start-Sleep -Seconds 15
+            }
+        }
+        foreach ($timeoutProvider in $pendingProviders)
+        {
+            $null = $report.ProvidersFailed.Add($timeoutProvider)
+            $providerMessage = "Provider '$($timeoutProvider)' did not reach the state 'Registered' in SubNew within the wait time"
+            $report.Errors.Add($providerMessage)
+            Write-Host "  ERROR: $($providerMessage)" -ForegroundColor Red
+        }
+        Write-Host "  Provider sync completed: $($report.ProvidersRegistered.Count) registered, $($report.ProvidersFailed.Count) failed" -ForegroundColor $CommandInfo
+    }
+}
+else
+{
+    Write-Host "  All providers of SubOld are already registered in SubNew" -ForegroundColor Green
+}
+Set-AzContext -SubscriptionId $oldSub.Id | Out-Null
+
+# =============================================================
+# Step 4: Prepare or move resource groups (mode dependent)
+# =============================================================
+
+$step4Title = "Moving resource groups"
+if ($Mode -eq "Prepare")
+{
+    $step4Title = "Preparing resource groups"
+}
+Write-Host "`n=====================================================" -ForegroundColor $CommandInfo
+Write-Host "Step 4: $($step4Title)" -ForegroundColor $CommandInfo
 Write-Host "=====================================================" -ForegroundColor $CommandInfo
 
 foreach ($rgEntry in $rgInventory)
@@ -468,7 +840,12 @@ foreach ($rgEntry in $rgInventory)
         OtherLocksKept             = 0
         RoleAssignmentsInventoried = $rgEntry.RoleAssignments.Count
         ValidationOk               = $false
+        ValidationSkipped          = $false
         ValidationMessage          = ""
+        ValidationErrors           = [System.Collections.Generic.List[string]]::new()
+        TargetRgCreated            = $false
+        TagsSynced                 = $false
+        RgRoleAssignmentsSynced    = 0
         Moved                      = $false
         ResourcesMoved             = 0
         RoleAssignmentsMissing     = 0
@@ -491,6 +868,165 @@ foreach ($rgEntry in $rgInventory)
             Write-Host "  WARNING: keeping lock '$($otherLock.LockName)' with level '$($otherLock.Level)' - it may block the move" -ForegroundColor Yellow
         }
 
+        # Collecting the resources of the resource group
+        $resources = @(Get-AzResource -ResourceGroupName $rgName)
+        $resourceIds = @($resources | ForEach-Object { $_.ResourceId })
+        $rgIsEmpty = $resourceIds.Count -eq 0
+        if ($rgIsEmpty)
+        {
+            Write-Host "  Resource group is empty - there are no resources to move (the target resource group is created/synced by -Mode Prepare)" -ForegroundColor Yellow
+        }
+
+        if ($Mode -eq "Prepare")
+        {
+            # =========================================================
+            # Prepare: create/sync target RG, sync permissions and providers, validate
+            # =========================================================
+            Set-AzContext -SubscriptionId $newSub.Id | Out-Null
+            $existingTargetRg = Get-AzResourceGroup -Name $rgName -ErrorAction SilentlyContinue
+            $sourceTags = @{}
+            if ($null -ne $rgEntry.Tags)
+            {
+                $sourceTags = $rgEntry.Tags
+            }
+
+            # Creating or syncing the target resource group (location and tags)
+            if ($null -eq $existingTargetRg)
+            {
+                Write-Host "  Creating target resource group '$($rgName)' in SubNew (location: $($rgEntry.Location))" -ForegroundColor $CommandInfo
+                $null = New-AzResourceGroup -Name $rgName -Location $rgEntry.Location -Tag $sourceTags -ErrorAction Stop
+                $rgReport.TargetRgCreated = $true
+                $rgReport.TagsSynced = $true
+                Write-Host "  Target resource group created" -ForegroundColor Green
+            }
+            else
+            {
+                Write-Host "  Target resource group '$($rgName)' exists in SubNew" -ForegroundColor $CommandInfo
+                Write-Host "  Syncing tags to target resource group '$($rgName)'" -ForegroundColor $CommandInfo
+                $null = Set-AzResourceGroup -Id $rgScopeNew -Tag $sourceTags -ErrorAction Stop
+                $rgReport.TagsSynced = $true
+            }
+
+            # Syncing the resource group level role assignments
+            $rgScopeAssignments = @($rgEntry.RoleAssignments | Where-Object { $_.Scope.ToLower() -eq $rgScopeOld.ToLower() })
+            if ($rgScopeAssignments.Count -gt 0)
+            {
+                $prepareTargetAssignments = @(Get-AzRoleAssignment -Scope $rgScopeNew -ErrorAction SilentlyContinue)
+                foreach ($invAssignment in $rgScopeAssignments)
+                {
+                    $invRoleGuid = $invAssignment.RoleDefinitionId.Split("/")[-1]
+                    $existing = @($prepareTargetAssignments | Where-Object {
+                        ($_.Scope.ToLower() -eq $rgScopeNew.ToLower()) -and
+                        ($_.ObjectId -eq $invAssignment.ObjectId) -and
+                        ($_.RoleDefinitionId.Split("/")[-1] -eq $invRoleGuid)
+                    })
+                    if ($existing.Count -gt 0)
+                    {
+                        Write-Host "  RBAC ok: '$($invAssignment.RoleDefinitionName)' for '$($invAssignment.DisplayName)' ($($invAssignment.ObjectId)) already exists on '$($rgScopeNew)'" -ForegroundColor Green
+                        continue
+                    }
+                    $syncParams = @{
+                        ObjectId         = $invAssignment.ObjectId
+                        RoleDefinitionId = $invRoleGuid
+                        Scope            = $rgScopeNew
+                    }
+                    if ($invAssignment.CanDelegate)
+                    {
+                        $syncParams["AllowDelegation"] = $true
+                    }
+                    if (-Not [string]::IsNullOrEmpty($invAssignment.Condition))
+                    {
+                        $syncParams["Condition"] = $invAssignment.Condition
+                        $syncParams["ConditionVersion"] = $invAssignment.ConditionVersion
+                    }
+                    try
+                    {
+                        $null = New-AzRoleAssignment @syncParams -ErrorAction Stop
+                        $rgReport.RgRoleAssignmentsSynced++
+                        Write-Host "  RBAC synced: '$($invAssignment.RoleDefinitionName)' for '$($invAssignment.DisplayName)' ($($invAssignment.ObjectId)) on '$($rgScopeNew)'" -ForegroundColor Green
+                    }
+                    catch
+                    {
+                        $syncMessage = $_.Exception.Message
+                        if ($syncMessage -match "Conflict|already exists|Already assigned|RoleAssignmentExists")
+                        {
+                            Write-Host "  Already exists: role '$($invAssignment.RoleDefinitionName)' for '$($invAssignment.DisplayName)' ($($invAssignment.ObjectId)) on '$($rgScopeNew)'" -ForegroundColor Yellow
+                        }
+                        else
+                        {
+                            $rbacSyncErrorMessage = "RBAC sync failed for '$($invAssignment.RoleDefinitionName)' ($($invAssignment.ObjectId)) on '$($rgScopeNew)': $($syncMessage)"
+                            $rgReport.Errors.Add($rbacSyncErrorMessage)
+                            $report.Errors.Add("Resource group '$($rgName)': $($rbacSyncErrorMessage)")
+                            Write-Host "  ERROR: $($rbacSyncErrorMessage)" -ForegroundColor Red
+                        }
+                    }
+                }
+            }
+
+            Set-AzContext -SubscriptionId $oldSub.Id | Out-Null
+
+            # Validating the move (the target resource group has just been created/synced)
+            if ($rgIsEmpty)
+            {
+                $rgReport.ValidationSkipped = $true
+                $rgReport.ValidationMessage = "Validation skipped - resource group '$($rgName)' is empty, there is nothing to move"
+                Write-Host "  $($rgReport.ValidationMessage)" -ForegroundColor Yellow
+            }
+            else
+            {
+                Invoke-MoveValidationStep -RgName $rgName -RgScopeOld $rgScopeOld -RgScopeNew $rgScopeNew -ResourceIds $resourceIds -RgReport $rgReport -Report $report
+            }
+
+            if (-Not $rgReport.ValidationSkipped -And -Not $rgReport.ValidationOk)
+            {
+                $rgReport.Status = "ValidationFailed"
+                $report.Errors.Add("Resource group '$($rgName)': move validation failed: $($rgReport.ValidationMessage)")
+                $report.ResourceGroups.Add($rgReport)
+                continue
+            }
+
+            $rgReport.Status = "Prepared"
+            if ($rgIsEmpty)
+            {
+                $rgReport.Status = "PreparedEmpty"
+            }
+            elseif ($rgReport.Errors.Count -gt 0)
+            {
+                $rgReport.Status = "PreparedWithErrors"
+            }
+            $report.ResourceGroups.Add($rgReport)
+            continue
+        }
+
+        # =========================================================
+        # Move: remove locks, validate, move, restore RBAC and locks
+        # =========================================================
+
+        if ($rgIsEmpty)
+        {
+            Set-AzContext -SubscriptionId $newSub.Id | Out-Null
+            $existingTargetRg = Get-AzResourceGroup -Name $rgName -ErrorAction SilentlyContinue
+            Set-AzContext -SubscriptionId $oldSub.Id | Out-Null
+            $rgReport.Status = "EmptyNothingToMove"
+            if ($null -eq $existingTargetRg -And -Not $DryRun)
+            {
+                $rgReport.Status = "EmptyTargetMissing"
+                $emptyMessage = "Resource group '$($rgName)' is empty, but the target resource group does not exist in SubNew - run the script with -Mode Prepare first"
+                $report.Errors.Add("Resource group '$($rgName)': $($emptyMessage)")
+                Write-Host "  ERROR: $($emptyMessage)" -ForegroundColor Red
+            }
+            elseif ($null -eq $existingTargetRg)
+            {
+                Write-Host "  Resource group '$($rgName)' is empty - nothing to move; the target resource group would be created by a real -Mode Prepare run" -ForegroundColor Yellow
+            }
+            else
+            {
+                Write-Host "  Resource group '$($rgName)' is empty - nothing to move; the target resource group exists in SubNew. The empty source resource group is removed together with SubOld." -ForegroundColor Yellow
+            }
+            $report.ResourceGroups.Add($rgReport)
+            continue
+        }
+
         # Removing delete locks
         foreach ($lock in $deleteLocks)
         {
@@ -506,32 +1042,22 @@ foreach ($rgEntry in $rgInventory)
             }
         }
 
-        # Collecting the resources of the resource group
-        $resources = @(Get-AzResource -ResourceGroupName $rgName)
-        $resourceIds = @($resources | ForEach-Object { $_.ResourceId })
-        if ($resourceIds.Count -eq 0)
+        # Checking the target resource group in SubNew (created by -Mode Prepare)
+        Set-AzContext -SubscriptionId $newSub.Id | Out-Null
+        $existingTargetRg = Get-AzResourceGroup -Name $rgName -ErrorAction SilentlyContinue
+        Set-AzContext -SubscriptionId $oldSub.Id | Out-Null
+        if ($null -eq $existingTargetRg)
         {
-            Write-Host "  Resource group is empty - moving the resource group itself" -ForegroundColor Yellow
-            $resourceIds = @($rgScopeOld)
+            $rgReport.ValidationMessage = "Target resource group '$($rgName)' does not exist in SubNew - run the script with -Mode Prepare first"
+            $rgReport.Status = "ValidationFailed"
+            $report.Errors.Add("Resource group '$($rgName)': $($rgReport.ValidationMessage)")
+            Write-Host "  ERROR: $($rgReport.ValidationMessage)" -ForegroundColor Red
+            $report.ResourceGroups.Add($rgReport)
+            continue
         }
 
         # Validating the move upfront
-        Write-Host "  Validating move of $($resourceIds.Count) resource(s) to SubNew" -ForegroundColor $CommandInfo
-        $moveParameters = @{
-            resources          = $resourceIds
-            targetSubscription = $subScopeNew
-        }
-        try
-        {
-            $null = Invoke-AzResourceAction -ResourceGroupName $rgName -ResourceType "Microsoft.Resources/resourceGroups" -ResourceName $rgName -Action "validateMoveResources" -ApiVersion "2021-04-01" -Parameters $moveParameters -Force -ErrorAction Stop
-            $rgReport.ValidationOk = $true
-            Write-Host "  Validation succeeded - all resource types support the move" -ForegroundColor Green
-        }
-        catch
-        {
-            $rgReport.ValidationMessage = $_.Exception.Message
-            Write-Host "  ERROR: move validation failed: $($_.Exception.Message)" -ForegroundColor Red
-        }
+        Invoke-MoveValidationStep -RgName $rgName -RgScopeOld $rgScopeOld -RgScopeNew $rgScopeNew -ResourceIds $resourceIds -RgReport $rgReport -Report $report
 
         if (-Not $rgReport.ValidationOk)
         {
@@ -604,7 +1130,7 @@ foreach ($rgEntry in $rgInventory)
             $rgReport.RoleAssignmentsMissing++
             $restoreParams = @{
                 ObjectId         = $invAssignment.ObjectId
-                RoleDefinitionId = "$($subScopeNew)$($roleDefinitionPrefix)$($invRoleGuid)"
+                RoleDefinitionId = $invRoleGuid
                 Scope            = $invScopeNew
             }
             if ($invAssignment.CanDelegate)
@@ -692,6 +1218,286 @@ foreach ($rgEntry in $rgInventory)
 }
 
 # =============================================================
+# Step 5: Post-move fixes (only in Move mode)
+# =============================================================
+
+if ($Mode -eq "Move")
+{
+    Write-Host "`n=====================================================" -ForegroundColor $CommandInfo
+    Write-Host "Step 5: Post-move fixes" -ForegroundColor $CommandInfo
+    Write-Host "=====================================================" -ForegroundColor $CommandInfo
+
+    $postMoveScripts = @(
+        "$($AlyaScripts)\tenant\Set-AzureAadAuditLogging.ps1",
+        "$($AlyaScripts)\tenant\Set-AzureSubAuditLogging.ps1",
+        "$($AlyaScripts)\security\Onboard-SubscriptionsToDefender.ps1",
+        "$($AlyaScripts)\azure\Create-MonitoringDataCollectionRules.ps1",
+        "$($AlyaScripts)\azure\Create-AzureLogAnalyticsAlertActionGroups.ps1",
+        "$($AlyaScripts)\azure\Create-AzureLogAnalyticsSecurityAlerts.ps1",
+        "$($AlyaScripts)\azure\Create-AzureLogAnalyticsStandardAlerts.ps1",
+        "$($AlyaScripts)\azure\Create-AzureResourceHealthAlerts.ps1",
+        "$($AlyaScripts)\azure\Create-AzureServiceHealthAlerts.ps1"
+    )
+
+    $notMovedCount = @($report.ResourceGroups | Where-Object { -Not $_.Moved -And $_.Status -ne "EmptyNothingToMove" }).Count
+    if ($notMovedCount -gt 0 -And -Not $DryRun)
+    {
+        Write-Host "  Migration incomplete: $($notMovedCount) resource group(s) were not moved - skipping the post-move scripts" -ForegroundColor Yellow
+    }
+    else
+    {
+        $psExecutable = (Get-Process -Id $PID).Path
+        foreach ($postMoveScript in $postMoveScripts)
+        {
+            $postMoveScriptName = Split-Path -Path $postMoveScript -Leaf
+            if (-Not (Test-Path -Path $postMoveScript))
+            {
+                $postMoveMessage = "Post-move script '$($postMoveScriptName)' was not found - skipped"
+                $report.Errors.Add($postMoveMessage)
+                Write-Host "  WARNING: $($postMoveMessage)" -ForegroundColor Yellow
+                $report.PostMoveScripts.Add([PSCustomObject]@{
+                    Script = $postMoveScriptName
+                    Status = "Missing"
+                })
+                continue
+            }
+            if ($DryRun)
+            {
+                Write-Host "  DRY RUN: would run post-move script '$($postMoveScriptName)'" -ForegroundColor Cyan
+                $report.PostMoveScripts.Add([PSCustomObject]@{
+                    Script = $postMoveScriptName
+                    Status = "Planned"
+                })
+                continue
+            }
+            Write-Host "`n  Running post-move script '$($postMoveScriptName)' ..." -ForegroundColor $CommandInfo
+            $postMoveOutputLines = [System.Collections.Generic.List[string]]::new()
+            & $psExecutable -NoProfile -ExecutionPolicy Bypass -File $postMoveScript 2>&1 | ForEach-Object {
+                $postMoveOutputLine = "$_"
+                $postMoveOutputLines.Add($postMoveOutputLine)
+                Write-Host "    | $($postMoveOutputLine)"
+            }
+            $postMoveExitCode = $LASTEXITCODE
+            $postMoveLogPath = "$($AlyaLogs)\scripts\azure\Move-Subscription-$($AlyaTimeString)-PostMove-$($postMoveScriptName).log"
+            $postMoveOutputLines | Out-File -FilePath $postMoveLogPath -Encoding UTF8
+            if ($postMoveExitCode -ne 0)
+            {
+                $postMoveMessage = "Post-move script '$($postMoveScriptName)' failed with exit code $($postMoveExitCode) - output log: $($postMoveLogPath)"
+                $report.Errors.Add($postMoveMessage)
+                Write-Host "  ERROR: $($postMoveMessage)" -ForegroundColor Red
+                $postMoveTailCount = [Math]::Min(40, $postMoveOutputLines.Count)
+                if ($postMoveTailCount -gt 0)
+                {
+                    Write-Host "  Last $($postMoveTailCount) output line(s) of '$($postMoveScriptName)':" -ForegroundColor Red
+                    foreach ($postMoveTailLine in ($postMoveOutputLines | Select-Object -Last $postMoveTailCount))
+                    {
+                        Write-Host "    | $($postMoveTailLine)" -ForegroundColor Red
+                    }
+                }
+                $report.PostMoveScripts.Add([PSCustomObject]@{
+                    Script   = $postMoveScriptName
+                    Status   = "Failed"
+                    ExitCode = $postMoveExitCode
+                    LogFile  = $postMoveLogPath
+                })
+            }
+            else
+            {
+                Write-Host "  Post-move script '$($postMoveScriptName)' completed" -ForegroundColor Green
+                $report.PostMoveScripts.Add([PSCustomObject]@{
+                    Script   = $postMoveScriptName
+                    Status   = "Executed"
+                    ExitCode = $postMoveExitCode
+                    LogFile  = $postMoveLogPath
+                })
+            }
+        }
+    }
+
+    # DCR associations are not handled by the post-move scripts
+    Write-Warning "DCR associations (data collection rule associations on the servers) are NOT renewed by the post-move scripts - please re-create them manually to point to the new data collection rule IDs."
+}
+
+# =============================================================
+# Step 6: Old subscription reference scan (only in Move mode, read-only)
+# =============================================================
+
+if ($Mode -eq "Move")
+{
+    Write-Host "`n=====================================================" -ForegroundColor $CommandInfo
+    Write-Host "Step 6: Old subscription reference scan" -ForegroundColor $CommandInfo
+    Write-Host "=====================================================" -ForegroundColor $CommandInfo
+
+    if ($DryRun)
+    {
+        Write-Host "  DRY RUN: would scan SubNew for references to the old subscription '$($oldSub.Id)' / '$($oldSub.Name)' (Resource Graph query, web/function app settings, automation runbook contents) - read-only, no changes" -ForegroundColor Cyan
+    }
+    else
+    {
+        Write-Host "  Scanning SubNew for references to the old subscription '$($oldSub.Id)' / '$($oldSub.Name)' - read-only, no changes will be made" -ForegroundColor $CommandInfo
+        Set-AzContext -SubscriptionId $newSub.Id | Out-Null
+
+        # Resource Graph query over all resources of SubNew
+        Write-Host "  Searching all resources via Azure Resource Graph ..." -ForegroundColor $CommandInfo
+        $graphQuery = "Resources | where tostring(properties) contains '$($oldSub.Id)' or tostring(identity) contains '$($oldSub.Id)' or tostring(tags) contains '$($oldSub.Id)' | project name, type, resourceGroup, id"
+        try
+        {
+            # Search-AzGraph returns a response wrapper object - the data rows are in its Data property
+            $graphResponse = Search-AzGraph -Query $graphQuery -Subscription $newSub.Id -First 1000
+            $graphResults = @($graphResponse.Data)
+            if ($graphResults.Count -ge 1000)
+            {
+                Write-Host "    WARNING: the Resource Graph result was truncated at 1000 row(s)" -ForegroundColor Yellow
+            }
+            Write-Host "    Resource Graph: $($graphResults.Count) resource(s) found" -ForegroundColor $CommandInfo
+            foreach ($graphHit in $graphResults)
+            {
+                $null = $report.ReferenceFindings.Add([PSCustomObject]@{
+                    Source   = "ResourceGraph"
+                    Resource = "$($graphHit.name) ($($graphHit.type))"
+                    Property = "properties/identity/tags"
+                    Match    = $oldSub.Id
+                    Detail   = "$($graphHit.id)"
+                })
+                Write-Host "    FIND: [ResourceGraph] '$($graphHit.name)' ($($graphHit.type)) in resource group '$($graphHit.resourceGroup)': $($graphHit.id)" -ForegroundColor Yellow
+            }
+        }
+        catch
+        {
+            $graphScanMessage = "Resource Graph scan failed: $($_.Exception.Message)"
+            $report.Errors.Add($graphScanMessage)
+            Write-Host "    ERROR: $($graphScanMessage)" -ForegroundColor Red
+        }
+
+        # Web and function app settings
+        Write-Host "  Searching web/function app settings ..." -ForegroundColor $CommandInfo
+        try
+        {
+            $webApps = @(Get-AzWebApp)
+            Write-Host "    Found $($webApps.Count) web/function app(s) in SubNew" -ForegroundColor $CommandInfo
+            foreach ($webApp in $webApps)
+            {
+                $site = Get-AzWebApp -ResourceGroupName $webApp.ResourceGroup -Name $webApp.Name
+                if ($null -eq $site.SiteConfig)
+                {
+                    continue
+                }
+                $appSettings = @($site.SiteConfig.AppSettings)
+                foreach ($appSetting in $appSettings)
+                {
+                    $settingValue = "$($appSetting.Value)"
+                    $matchPattern = $null
+                    if ($settingValue.IndexOf($oldSub.Id, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+                    {
+                        $matchPattern = $oldSub.Id
+                    }
+                    elseif ($settingValue.IndexOf($oldSub.Name, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+                    {
+                        $matchPattern = $oldSub.Name
+                    }
+                    if ($null -eq $matchPattern)
+                    {
+                        continue
+                    }
+                    $settingSnippet = Get-ReferenceMatchSnippet -Text $settingValue -Pattern $matchPattern
+                    $null = $report.ReferenceFindings.Add([PSCustomObject]@{
+                        Source   = "AppSetting"
+                        Resource = "$($site.Name) ($($site.Kind))"
+                        Property = "SiteConfig.AppSettings['$($appSetting.Name)']"
+                        Match    = $matchPattern
+                        Detail   = $settingSnippet
+                    })
+                    Write-Host "    FIND: [AppSetting] '$($site.Name)' ($($site.Kind)), setting '$($appSetting.Name)': $($settingSnippet)" -ForegroundColor Yellow
+                }
+            }
+        }
+        catch
+        {
+            $webAppScanMessage = "Web/function app scan failed: $($_.Exception.Message)"
+            $report.Errors.Add($webAppScanMessage)
+            Write-Host "    ERROR: $($webAppScanMessage)" -ForegroundColor Red
+        }
+
+        # Automation runbook contents
+        Write-Host "  Searching automation runbook contents ..." -ForegroundColor $CommandInfo
+        try
+        {
+            $automationAccounts = @(Get-AzAutomationAccount)
+            Write-Host "    Found $($automationAccounts.Count) automation account(s) in SubNew" -ForegroundColor $CommandInfo
+            foreach ($automationAccount in $automationAccounts)
+            {
+                $runbooks = @(Get-AzAutomationRunbook -ResourceGroupName $automationAccount.ResourceGroupName -AutomationAccountName $automationAccount.AutomationAccountName)
+                foreach ($runbook in $runbooks)
+                {
+                    try
+                    {
+                        $runbookContentResponse = Invoke-AzRestMethod -Method Get -Path "$($runbook.Id)/content?api-version=2019-06-01"
+                        $runbookContent = "$($runbookContentResponse.Content)"
+                    }
+                    catch
+                    {
+                        Write-Host "    WARNING: unable to read the content of runbook '$($runbook.Name)': $($_.Exception.Message)" -ForegroundColor Yellow
+                        continue
+                    }
+                    $matchedLines = [System.Collections.Generic.List[int]]::new()
+                    $contentLines = @($runbookContent -split "`n")
+                    for ($lineIndex = 0; $lineIndex -lt $contentLines.Count; $lineIndex++)
+                    {
+                        if ($contentLines[$lineIndex].IndexOf($oldSub.Id, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -Or $contentLines[$lineIndex].IndexOf($oldSub.Name, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+                        {
+                            $matchedLines.Add($lineIndex + 1)
+                        }
+                    }
+                    if ($matchedLines.Count -eq 0)
+                    {
+                        continue
+                    }
+                    $runbookDetail = "Matched line(s): $($matchedLines -join ", ")"
+                    $null = $report.ReferenceFindings.Add([PSCustomObject]@{
+                        Source   = "RunbookContent"
+                        Resource = "$($automationAccount.AutomationAccountName)/$($runbook.Name)"
+                        Property = "Runbook content"
+                        Match    = "$($oldSub.Id) / $($oldSub.Name)"
+                        Detail   = $runbookDetail
+                    })
+                    Write-Host "    FIND: [RunbookContent] '$($automationAccount.AutomationAccountName)/$($runbook.Name)': $($runbookDetail)" -ForegroundColor Yellow
+                }
+            }
+        }
+        catch
+        {
+            $automationScanMessage = "Automation runbook scan failed: $($_.Exception.Message)"
+            $report.Errors.Add($automationScanMessage)
+            Write-Host "    ERROR: $($automationScanMessage)" -ForegroundColor Red
+        }
+
+        # Scan summary and export
+        Write-Host "  Scan completed: $($report.ReferenceFindings.Count) reference finding(s)" -ForegroundColor $CommandInfo
+        if ($report.ReferenceFindings.Count -gt 0)
+        {
+            Write-Warning "Old subscription references were found - please review and fix them manually. This script does NOT change anything."
+        }
+        $referenceScanPath = "$($AlyaLogs)\scripts\azure\Move-Subscription-$($AlyaTimeString)-ReferenceScan.json"
+        $referenceScanExport = [PSCustomObject]@{
+            Timestamp = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+            SubOld    = "$($oldSub.Name) ($($oldSub.Id))"
+            SubNew    = "$($newSub.Name) ($($newSub.Id))"
+            Findings  = $report.ReferenceFindings
+        }
+        $referenceScanExport | ConvertTo-Json -Depth 10 | Out-File -FilePath $referenceScanPath -Encoding UTF8
+        Write-Host "  Reference scan exported to $($referenceScanPath)" -ForegroundColor $CommandInfo
+        Set-AzContext -SubscriptionId $oldSub.Id | Out-Null
+    }
+}
+
+# Final warnings (only after a real move)
+if ($Mode -eq "Move" -And -Not $DryRun)
+{
+    Write-Warning "Please deactivate now the subscription $($SubOld)."
+    Write-Warning "Wait 30 days and then delete it."
+}
+
+# =============================================================
 # Summary
 # =============================================================
 
@@ -699,18 +1505,39 @@ Write-Host "`n=====================================================" -Foreground
 Write-Host "Summary" -ForegroundColor $CommandInfo
 Write-Host "=====================================================" -ForegroundColor $CommandInfo
 
-$modeText = "REAL"
+$modeText = "REAL $($Mode.ToUpper())"
 if ($DryRun)
 {
-    $modeText = "DRY RUN"
+    $modeText = "DRY RUN $($Mode.ToUpper())"
 }
 $copiedCount = @($report.SubscriptionRoleAssignments | Where-Object { $_.Status -in @("Copied", "Planned", "Exists") }).Count
 $movedCount = @($report.ResourceGroups | Where-Object { $_.Moved }).Count
-$failedCount = @($report.ResourceGroups | Where-Object { $_.Status -in @("Failed", "ValidationFailed", "MoveUnconfirmed", "MovedWithErrors") }).Count
+$emptyCount = @($report.ResourceGroups | Where-Object { $_.Status -in @("EmptyNothingToMove", "PreparedEmpty") }).Count
+$postMoveExecutedCount = @($report.PostMoveScripts | Where-Object { $_.Status -eq "Executed" }).Count
+$postMovePlannedCount = @($report.PostMoveScripts | Where-Object { $_.Status -eq "Planned" }).Count
+$postMoveFailedCount = @($report.PostMoveScripts | Where-Object { $_.Status -in @("Failed", "Missing") }).Count
+$preparedCount = @($report.ResourceGroups | Where-Object { $_.Status -in @("Prepared", "PreparedWithErrors") }).Count
+$targetRgsCreatedCount = @($report.ResourceGroups | Where-Object { $_.TargetRgCreated }).Count
+$providersRegisteredCount = $report.ProvidersRegistered.Count
+$providersFailedCount = $report.ProvidersFailed.Count
+$failedCount = @($report.ResourceGroups | Where-Object { $_.Status -in @("Failed", "ValidationFailed", "MoveUnconfirmed", "MovedWithErrors", "PreparedWithErrors", "EmptyTargetMissing") }).Count
 Write-Host "  Mode: $($modeText)" -ForegroundColor $CommandInfo
 Write-Host "  Subscription role assignments copied/planned: $($copiedCount)" -ForegroundColor $CommandInfo
 Write-Host "  Resource groups processed: $($report.ResourceGroups.Count)" -ForegroundColor $CommandInfo
+Write-Host "  Target resource groups created: $($targetRgsCreatedCount)" -ForegroundColor $CommandInfo
+Write-Host "  Resource providers registered: $($providersRegisteredCount)" -ForegroundColor $CommandInfo
+if ($providersFailedCount -gt 0)
+{
+    Write-Host "  Resource providers failed to register: $($providersFailedCount)" -ForegroundColor Yellow
+}
+Write-Host "  Resource groups prepared: $($preparedCount)" -ForegroundColor $CommandInfo
 Write-Host "  Resource groups moved: $($movedCount)" -ForegroundColor $CommandInfo
+Write-Host "  Empty resource groups (nothing to move): $($emptyCount)" -ForegroundColor $CommandInfo
+if ($Mode -eq "Move" -And -Not $DryRun)
+{
+    Write-Host "  Old subscription reference findings: $($report.ReferenceFindings.Count)" -ForegroundColor $CommandInfo
+}
+Write-Host "  Post-move scripts executed: $($postMoveExecutedCount), planned: $($postMovePlannedCount), failed/missing: $($postMoveFailedCount)" -ForegroundColor $CommandInfo
 Write-Host "  Resource groups with errors: $($failedCount)" -ForegroundColor $CommandInfo
 Write-Host "  Total errors: $($report.Errors.Count)" -ForegroundColor $CommandInfo
 foreach ($errorLine in $report.Errors)
@@ -718,10 +1545,10 @@ foreach ($errorLine in $report.Errors)
     Write-Host "  ERROR: $($errorLine)" -ForegroundColor Red
 }
 Write-Host "  Inventory file: $($inventoryPath)" -ForegroundColor $CommandInfo
-
-# Final warnings
-Write-Warning "Please deactivate now the subscription $($SubOld)."
-Write-Warning "Wait 30 days and then delete it."
+if (-Not [string]::IsNullOrEmpty($referenceScanPath))
+{
+    Write-Host "  Reference scan file: $($referenceScanPath)" -ForegroundColor $CommandInfo
+}
 
 if ($PassThru)
 {

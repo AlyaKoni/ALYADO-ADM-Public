@@ -153,5 +153,10 @@ Write-Host "Extracting Conditional Access policies" -ForegroundColor $CommandInf
 Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++" -ForegroundColor $CommandInfo
 & "$($AlyaScripts)\security\Export-ConditionalAccessPolicies.ps1" -ExportGitFriendly $true
 
+Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++" -ForegroundColor $CommandInfo
+Write-Host "Extracting M365 subscriptions" -ForegroundColor $CommandInfo
+Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++" -ForegroundColor $CommandInfo
+& "$($AlyaScripts)\microsoft365\Extract-Subscriptions.ps1" -ExportGitFriendly $true
+
 # Stopping Transcript
 Stop-Transcript
