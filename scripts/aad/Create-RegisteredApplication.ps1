@@ -34,6 +34,7 @@
     06.02.2026 Konrad Brunner       Added powershell documentation
     16.09.2026 Konrad Brunner       Use Get-CurrentAzAdPrincipal to support service principal logins
     27.10.2026 Konrad Brunner       Certificate creation via OpenSSL on Unix platforms
+    26.11.2026 Konrad Brunner       Added ExactApplicationName parameter to use the application name as passed (no M365 prefix)
 
 #>
 
@@ -46,6 +47,9 @@ The Create-RegisteredApplication.ps1 script automates the process of creating an
 
 .PARAMETER ApplicationName
 Specifies the name of the Azure AD application to create or update.
+
+.PARAMETER ExactApplicationName
+If set to $true, the ApplicationName is used exactly as passed and the M365 company name prefix logic is skipped. Defaults to $false.
 
 .PARAMETER AssignKeyAuth
 If specified, assigns a client secret authentication method and stores the secret in Azure Key Vault.
@@ -83,6 +87,9 @@ None. The script outputs status messages to the console and writes a detailed lo
 .EXAMPLE
 PS> .\Create-RegisteredApplication.ps1 -ApplicationName "MyApp" -AssignCertAuth -SetRequiredResourceAccessForGuestManagement
 
+.EXAMPLE
+PS> .\Create-RegisteredApplication.ps1 -ApplicationName "myFoundryApp" -ExactApplicationName $true
+
 .NOTES
 Copyright          : (c) Alya Consulting, 2019-2026
 Author             : Konrad Brunner
@@ -94,6 +101,7 @@ Base Configuration : https://alyaconsulting.ch/Solutions/AlyaBasisKonfiguration.
 Param(
     [Parameter(Mandatory=$true)]
     [string]$ApplicationName = $null,
+    [bool]$ExactApplicationName = $false,
     [switch]$AssignKeyAuth,
     [switch]$AssignCertAuth,
     [object]$RequiredResourceAccess = $null,
@@ -115,9 +123,12 @@ Start-Transcript -Path "$($AlyaLogs)\scripts\aad\Create-RegisteredApplication-$(
 # Constants
 $KeyVaultName = "$($AlyaNamingPrefix)keyv$($AlyaResIdMainKeyVault)"
 $KeyVaultResourceGroupName = "$($AlyaNamingPrefix)resg$($AlyaResIdMainInfra)"
-if (-Not $ApplicationName.StartsWith($AlyaCompanyNameShortM365))
+if (-Not $ExactApplicationName)
 {
-    $ApplicationName = "$($AlyaCompanyNameShortM365)$($ApplicationName)"
+    if (-Not $ApplicationName.StartsWith($AlyaCompanyNameShortM365))
+    {
+        $ApplicationName = "$($AlyaCompanyNameShortM365)$($ApplicationName)"
+    }
 }
 
 # Checks

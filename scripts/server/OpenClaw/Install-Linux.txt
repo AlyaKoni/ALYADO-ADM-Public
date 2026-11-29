@@ -22,7 +22,7 @@ sudo apt-get autoclean -y
 #######################
 # Configure OS
 sudo vi /etc/hosts
-127.0.1.1 alyainfpserv066
+127.0.1.1 alyaserver066
 
 #######################
 # Configure Timezone

@@ -263,7 +263,7 @@ try
     # performs its own login and writes its own transcript next to the parent one.
     # Note: IsolatedProcess (not IsolatedScope) is required here - EXO, Graph and Teams
     # conflict on assembly level (Microsoft.Identity.Client / Azure.Identity) which
-    # runspaces cannot isolate (verified 2026-09-20 against the DUBS tenant).
+    # runspaces cannot isolate (verified 2026-09-20 against the ALYA tenant).
     Write-Host "Checking modules" -ForegroundColor $CommandInfo
     Start-IsolatedProcess -Name "Exo" -Modules @("ExchangeOnlineManagement") -ParentTranscriptPath $transcriptPath -Login {
         try { LoginTo-EXO } catch { LogoutFrom-EXOandIPPS; LoginTo-EXO }

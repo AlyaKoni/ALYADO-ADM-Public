@@ -104,7 +104,7 @@ LoginTo-Az -SubscriptionName $AlyaSubscriptionName
 # =============================================================
 
 Write-Host "`n`n=====================================================" -ForegroundColor $CommandInfo
-Write-Host "HHAG | Set-MetricsAndLoggingOnAllStorageAccounts | AZURE" -ForegroundColor $CommandInfo
+Write-Host "ALYA | Set-MetricsAndLoggingOnAllStorageAccounts | AZURE" -ForegroundColor $CommandInfo
 Write-Host "=====================================================`n" -ForegroundColor $CommandInfo
 
 # Getting context

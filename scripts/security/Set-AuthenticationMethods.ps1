@@ -36,6 +36,7 @@
     18.10.2026 Konrad Brunner       Fixed group checks, added MFA group nesting
     30.10.2026 Konrad Brunner       Added isAttestationEnforced parameter
     31.10.2026 Konrad Brunner       Added secure passkey profile for fido2, profile targeting
+    25.11.2026 Konrad Brunner       Auto-create key auth group when missing
 
 #>
 
@@ -280,7 +281,12 @@ if ($configureSecurePasskeyProfile)
     $keyAuthGroup = @(Get-MgBetaGroup -Filter "displayName eq '$AlyaKeyAuthEnabledGroupName'") | Select-Object -First 1
     if (-Not $keyAuthGroup)
     {
-        throw "Group $AlyaKeyAuthEnabledGroupName not found!"
+        Write-Warning "  Group $AlyaKeyAuthEnabledGroupName not found. Creating it now."
+        $keyAuthGroup = New-MgBetaGroup -Description "KEY sign-in is enabled for members in this group" -DisplayName $AlyaKeyAuthEnabledGroupName -GroupTypes @() -MailNickname $AlyaKeyAuthEnabledGroupName -MailEnabled:$false -SecurityEnabled:$true
+        if (-Not $keyAuthGroup)
+        {
+            throw "Group `$AlyaKeyAuthEnabledGroupName='$AlyaKeyAuthEnabledGroupName' could not be created!"
+        }
     }
 }
 $updatedPasskeyProfiles = @()

@@ -35,6 +35,7 @@
     09.04.2024 Konrad Brunner       Added Linux definitions
     06.02.2026 Konrad Brunner       Added powershell documentation
     19.10.2026 Konrad Brunner       Added Interactive parameter; no pause if not interactive
+    24.11.2026 Konrad Brunner       Skip Backup Job Failed alert if JobOperation_s column is missing
 
 #>
 
@@ -433,21 +434,40 @@ function Prepare-StandardAlerts ($AlertSubscriptionName, $AlertResourceGroupName
         -TimeWindowInMinutes 1440 `
         -Query "let _timeWindow = 24h; Event | where TimeGenerated >= ago(_timeWindow) | where EventLog == `"System`" and Source == `"DISK`" or Source == `"Ntfs`" and EventID == 55 | join kind=inner ( Heartbeat | summarize max(TimeGenerated) by Computer ) on Computer | project Computer, TimeGenerated, AlertType_s = `"NTFS - Unexpected Shutdown`", Severity = 4, SeverityName_s = `"WARNING`", AffectedCI_s = Computer, AlertTitle_s = strcat(Computer, `": NTFS - Unexpected Shutdown`"), AlertDetails_s = strcat(`"Event Description:\\r\\n`", RenderedDescription)"
 
-    # Checking Backup Failure alert
-    Create-Alert `
-        -Subscription $sub `
-        -AlertText "Backup Job Failed" `
-        -AlertResourceGroupName $AlertResourceGroupName `
-        -LogAnaWrkspc $LogAnaWrkspc `
-        -ScheduledLogs ($LogAnaWrkspcLogVers.version -eq 2 -and $LogAnaWrkspcLogVers.scheduledQueryRulesEnabled -eq $true) `
-        -ActionGroupId $actionGroupId `
-        -Severity "1" `
-        -QueryType "Count" `
-        -ThresholdOperator "GreaterThan" `
-        -Threshold 0 `
-        -FrequencyInMinutes 1440 `
-        -TimeWindowInMinutes 1440 `
-        -Query "let _timeWindow = 24h; AzureDiagnostics | where TimeGenerated >= ago(_timeWindow)  | where ResourceProvider == `"MICROSOFT.RECOVERYSERVICES`" and Category == `"AzureBackupReport`" | where OperationName == `"Job`" and JobOperation_s == `"Backup`" and JobStatus_s == `"Failed`" | project TimeGenerated, JobUniqueId_g, JobStartDateTime_s, JobOperation_s, JobStatus_s , JobFailureCode_s, JobDurationInSecs_s , AdHocOrScheduledJob_s"
+    # Checking Backup Failure alert (only if column JobOperation_s exists in AzureDiagnostics)
+    $backupJobColumnExists = $false
+    try {
+        $colCheckQuery = "AzureDiagnostics | where TimeGenerated > ago(30d) | take 1 | extend ColumnCheck = column_ifexists(`"JobOperation_s`", `"__missing__`") | project ColumnCheck"
+        $colCheckResult = Invoke-AzOperationalInsightsQuery -WorkspaceId $LogAnaWrkspc.CustomerId -Query $colCheckQuery -ErrorAction Stop
+        $colCheckRows = @($colCheckResult.Results)
+        if ($colCheckRows.Count -gt 0 -and $colCheckRows[0].ColumnCheck -ne "__missing__")
+        {
+            $backupJobColumnExists = $true
+        }
+    } catch {
+        Write-Host "    Column check for JobOperation_s failed: $($_.Exception.Message)" -ForegroundColor $CommandWarning
+    }
+    if ($backupJobColumnExists)
+    {
+        Create-Alert `
+            -Subscription $sub `
+            -AlertText "Backup Job Failed" `
+            -AlertResourceGroupName $AlertResourceGroupName `
+            -LogAnaWrkspc $LogAnaWrkspc `
+            -ScheduledLogs ($LogAnaWrkspcLogVers.version -eq 2 -and $LogAnaWrkspcLogVers.scheduledQueryRulesEnabled -eq $true) `
+            -ActionGroupId $actionGroupId `
+            -Severity "1" `
+            -QueryType "Count" `
+            -ThresholdOperator "GreaterThan" `
+            -Threshold 0 `
+            -FrequencyInMinutes 1440 `
+            -TimeWindowInMinutes 1440 `
+            -Query "let _timeWindow = 24h; AzureDiagnostics | where TimeGenerated >= ago(_timeWindow)  | where ResourceProvider == `"MICROSOFT.RECOVERYSERVICES`" and Category == `"AzureBackupReport`" | where OperationName == `"Job`" and JobOperation_s == `"Backup`" and JobStatus_s == `"Failed`" | project TimeGenerated, JobUniqueId_g, JobStartDateTime_s, JobOperation_s, JobStatus_s , JobFailureCode_s, JobDurationInSecs_s , AdHocOrScheduledJob_s"
+    }
+    else
+    {
+        Write-Host "    Skipping alert 'Backup Job Failed': column JobOperation_s not found in AzureDiagnostics (no backup diagnostic data yet)" -ForegroundColor $CommandWarning
+    }
 
     # Checking Runbook alert
     Create-Alert `

@@ -122,7 +122,7 @@ Write-Host "Getting sign-in logs from all users" -ForegroundColor $CommandInfo
 $allLogs = [System.Collections.ArrayList]@()
 foreach($user in $users)
 {
-    #$user = $users | where { $_.UserPrincipalName -eq "admin-ext-kbr@baslerhofmann.onmicrosoft.com" }
+    #$user = $users | where { $_.UserPrincipalName -eq "admin-ext-kbr@alyaconsulting.onmicrosoft.com" }
     Write-Host " - $($user.UserPrincipalName)"
     $lastDay = (Get-Date).AddDays(-1)
     $lastWeek = (Get-Date).AddDays(-7)

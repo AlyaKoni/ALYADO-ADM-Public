@@ -480,7 +480,7 @@ Write-Host "  The MSI filepath will be '$executePath'"
 Invoke-WebRequest -UseBasicParsing -Uri $wacDownload -OutFile $executePath
 Write-Host "  Starting Windows Admin Center MSI installation"
 # Start scheduled task process to begin MSI installation.
-$taskPath = "\Hundegger\WindowsAdminCenter"
+$taskPath = "\Alya\WindowsAdminCenter"
 $wacProductName = "Windows Admin Center"
 Write-Host "  Unregistering scheduled task '<taskName>' if it already exists"
 Get-ScheduledTask | ? TaskName -eq "<taskName>" | Unregister-ScheduledTask -Confirm:$false
@@ -652,7 +652,7 @@ Write-Host "The MSI filepath will be '$executePath'"
 Invoke-WebRequest -UseBasicParsing -Uri $wacDownload -OutFile $executePath
 Write-Host "Starting Windows Admin Center MSI installation"
 # Start scheduled task process to begin MSI installation.
-$taskPath = "\Hundegger\WindowsAdminCenter"
+$taskPath = "\Alya\WindowsAdminCenter"
 $wacProductName = "Windows Admin Center"
 Write-Host "Unregistering scheduled task '<taskName>' if it already exists"
 Get-ScheduledTask | ? TaskName -eq "<taskName>" | Unregister-ScheduledTask -Confirm:$false

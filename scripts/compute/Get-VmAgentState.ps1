@@ -43,7 +43,7 @@ Retrieves and displays the VM Agent provisioning state of a specified Azure virt
 The Get-VmAgentState.ps1 script connects to Azure, verifies necessary modules, logs into the specified subscription, and retrieves the provisioning status of the VM agent for a given virtual machine. It produces a transcript log file containing the execution details.
 
 .PARAMETER VmName
-Specifies the name of the Azure virtual machine for which the VM agent state will be retrieved. The default value is 'alyapinfserv010'.
+Specifies the name of the Azure virtual machine for which the VM agent state will be retrieved. The default value is 'alyapserver010'.
 
 .INPUTS
 None. You cannot pipe input to this script.
@@ -63,7 +63,7 @@ Base Configuration : https://alyaconsulting.ch/Solutions/AlyaBasisKonfiguration.
 
 [CmdletBinding()]
 Param(
-    $VmName = "alyapinfserv010"
+    $VmName = "alyapserver010"
 )
 
 # Reading configuration

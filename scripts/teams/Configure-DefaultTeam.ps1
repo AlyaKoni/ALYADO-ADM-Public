@@ -37,6 +37,7 @@
     08.07.2025 Konrad Brunner       Added CompanyName param
     06.02.2026 Konrad Brunner       Added powershell documentation
     23.10.2026 Konrad Brunner       Added interactive param
+    26.11.2026 Konrad Brunner       Added default channel moderation settings
 
 #>
 
@@ -134,6 +135,7 @@ LoginTo-MgGraph -Scopes @(
     "TeamSettings.ReadWrite.All",
     "TeamsTab.ReadWrite.All",
     "TeamMember.ReadWrite.All",
+    "ChannelSettings.ReadWrite.All",
     "ChannelMessage.Send"
 )
 
@@ -440,8 +442,7 @@ if (-Not $msgs -or $msgs.Count -eq 0)
     $message = New-MgBetaTeamChannelMessage -TeamId $Team.GroupId -ChannelId $Channel.Id -BodyParameter $bodyDE
     $message = New-MgBetaTeamChannelMessage -TeamId $Team.GroupId -ChannelId $Channel.Id -BodyParameter $bodyEN
 
-    Write-Host "Please pin now the created messages and" -ForegroundColor $CommandWarning
-    Write-Host "set channel to allow only owners posting messages" -ForegroundColor $CommandWarning
+    Write-Host "Please pin now the created messages" -ForegroundColor $CommandWarning
     $teamLink = "https://teams.microsoft.com/v2/_?tenantId=$($AlyaTenantId)#/conversations/Allgemein?groupId=$($Team.GroupId)&threadId=$($Channel.Id)&ctx=channel"
     Write-Host "  $teamLink"
     if (-Not $browser) {
@@ -450,6 +451,16 @@ if (-Not $msgs -or $msgs.Count -eq 0)
         $browser.Url =  "$teamLink"
     }
     if ($interactive) { pause }
+}
+
+# Setting channel moderation
+Write-Host "Setting channel moderation" -ForegroundColor $CommandInfo
+$primaryChannel = Get-MgBetaTeamPrimaryChannel -TeamId $Team.GroupId
+$null = Update-MgBetaTeamChannel -TeamId $Team.GroupId -ChannelId $primaryChannel.Id -ModerationSettings @{
+    userNewMessageRestriction     = "moderators"
+    replyRestriction              = "authorAndModerators"
+    allowNewMessageFromBots       = $false
+    allowNewMessageFromConnectors = $false
 }
 
 # Getting SharePoint url

@@ -181,7 +181,7 @@ foreach($appGrp in $appGrps)
 #$activity = Get-RdsDiagnosticActivities -TenantName $AlyaWvdTenantNameProd -ActivityId d1fc9a64-8457-4c63-9600-1ac4a26cdf7e
 #Remove-RdsRemoteApp -TenantName $AlyaWvdTenantNameProd -HostPoolName $HostPoolName -AppGroupName "Standard Apps" -Name "File Explorer"
 #$activity = Get-RdsDiagnosticActivities -TenantName $AlyaWvdTenantNameProd -ActivityId c9063ef8-03ed-483c-bcff-0e09f48d6bc0
-#Set-RdsRemoteApp -TenantName "ALYA Prod" -HostPoolName "$($AlyaNamingPrefix)hpol002" -AppGroupName "Standard Apps" -Name "Explorer" -IconPath "C:\Mobimo\WvdIcons\File Explorer.Ico" -IconIndex 0
+#Set-RdsRemoteApp -TenantName "ALYA Prod" -HostPoolName "$($AlyaNamingPrefix)hpol002" -AppGroupName "Standard Apps" -Name "Explorer" -IconPath "C:\Alya\WvdIcons\File Explorer.Ico" -IconIndex 0
 #Get-RDSStartMenuApp -TenantName $AlyaWvdTenantNameProd -HostPoolName $HostPoolName -AppGroupName "Desktop Application Group" | Where-Object {$_.AppAlias -eq "Notepad"}
 
 # Stopping Transcript

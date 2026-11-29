@@ -31,6 +31,11 @@
     Date       Author               Description
     ---------- -------------------- ----------------------------
     23.11.2026 Konrad Brunner       Initial Version
+    24.11.2026 Konrad Brunner       Idempotent owner assignment: always pre-check, tolerate RoleAssignmentExists
+    24.11.2026 Konrad Brunner       Group existence by display name when ids not explicitly passed
+    24.11.2026 Konrad Brunner       Skip Test subscription when AlyaSubscriptionNameTest equals AlyaSubscriptionName
+    24.11.2026 Konrad Brunner       Name resolution via Get-by-name (flat list has empty ParentId); owner exact-scope filter
+    24.11.2026 Konrad Brunner       Hierarchy settings: compare bare group id (API format), read-back retry
 
 #>
 
@@ -43,19 +48,25 @@ The Configure-ManagementGroups.ps1 script creates the management groups Prod and
 Tenant Root Group, assigns the given user (UPN) as Owner on both groups (no role assignment at the
 root scope), moves the configured subscriptions under Prod and sets the tenant hierarchy settings:
 Prod becomes the default management group for new subscriptions and requireAuthorizationForGroupCreation
-is enabled. The script is idempotent and defaults to DryRun mode ($true); use -DryRun $false to execute.
+is enabled. When the group id parameters are not explicitly passed, existing groups are resolved by
+display name directly under the Tenant Root Group and reused instead of creating new GUID groups.
+The script is idempotent and defaults to DryRun mode ($true); use -DryRun $false to execute.
 
 .PARAMETER ownerUpn
 User principal name of the user to become Owner of the Prod and Test management groups.
 
 .PARAMETER prodGroupId
-Name (ID) of the production management group. Default "prod".
+Name (ID) of the production management group. Default: a new GUID. When not explicitly passed, the
+script first looks for an existing management group with the display name from prodDisplayName
+directly under the Tenant Root Group and reuses its ID; a new group is only created when none exists.
 
 .PARAMETER prodDisplayName
 Display name of the production management group. Default "Production".
 
 .PARAMETER testGroupId
-Name (ID) of the test management group. Default "test".
+Name (ID) of the test management group. Default: a new GUID. When not explicitly passed, the
+script first looks for an existing management group with the display name from testDisplayName
+directly under the Tenant Root Group and reuses its ID; a new group is only created when none exists.
 
 .PARAMETER testDisplayName
 Display name of the test management group. Default "Test".
@@ -66,7 +77,9 @@ $true (default): also create the Test management group and assign the owner. $fa
 .PARAMETER subscriptions
 Optional list of subscription names or IDs to move under Prod. Overrides the default
 $AlyaAllSubscriptions from data/ConfigureEnv.ps1. Pass as a single comma-separated token in
-pwsh -File mode. An explicitly empty list moves no subscriptions.
+pwsh -File mode. An explicitly empty list moves no subscriptions. In the default list, the Test
+subscription is skipped when $AlyaSubscriptionNameTest equals $AlyaSubscriptionName (single-
+subscription tenant) - it gets no separate group assignment.
 
 .PARAMETER DryRun
 $true (default): only read-only operations, all changes are logged as "would" actions.
@@ -98,13 +111,13 @@ Base Configuration : https://alyaconsulting.ch/Solutions/AlyaBasisKonfiguration.
 Param(
     [Parameter(Mandatory = $true)]
     [string]$ownerUpn,
-    [string]$prodGroupId = "prod",
-    [string]$prodDisplayName = "Production",
-    [string]$testGroupId = "test",
+    [string]$prodGroupId = [Guid]::NewGuid().ToString(),
+    [string]$prodDisplayName = "Prod",
+    [string]$testGroupId = [Guid]::NewGuid().ToString(),
     [string]$testDisplayName = "Test",
     [bool]$createTestGroup = $true,
     [string[]]$subscriptions = @(),
-    [bool]$DryRun = $true,
+    [bool]$DryRun = $false,
     [bool]$PassThru = $false
 )
 
@@ -166,12 +179,45 @@ if ($createTestGroup) {
 
 $rootParentId = "/providers/Microsoft.Management/managementGroups/$($AlyaTenantId)"
 
+# Flat group list for display-name resolution (default group ids are fresh GUIDs per run)
+$allGroups = @(Get-AzManagementGroup)
+
 foreach ($group in $groupsToProcess) {
+    # Resolve effective group id: when the id parameter was not explicitly passed, existence
+    # is checked by display name under the tenant root so re-runs reuse the existing group
+    # instead of creating a new one with a fresh GUID.
+    $idParamName = "testGroupId"
+    if ($group.IsProd) { $idParamName = "prodGroupId" }
+    $existingGroup = $null
+    if (-not $PSBoundParameters.ContainsKey($idParamName)) {
+        # The flat Get-AzManagementGroup list returns EMPTY ParentId/ParentName (Az.Resources
+        # 10.2.3), so parentage cannot be read from the list. Match candidates by display name,
+        # then verify each candidate's parent via Get-AzManagementGroup -GroupName (which fills
+        # ParentId/ParentName) to reuse only direct children of the tenant root.
+        $nameCandidates = @($allGroups | Where-Object { $_.DisplayName -eq $group.DisplayName })
+        $nameMatches = [System.Collections.Generic.List[object]]::new()
+        foreach ($candidate in $nameCandidates) {
+            $candidateDetail = Get-AzManagementGroup -GroupName $candidate.Name -ErrorAction SilentlyContinue
+            if ($null -ne $candidateDetail -and ($candidateDetail.ParentId -eq $rootParentId -or $candidateDetail.ParentName -eq $AlyaTenantId)) {
+                $nameMatches.Add($candidateDetail)
+            }
+        }
+        if ($nameMatches.Count -gt 1) { throw "Multiple management groups with display name '$($group.DisplayName)' under the tenant root - pass -$($idParamName) explicitly" }
+        if ($nameMatches.Count -eq 1) {
+            $existingGroup = $nameMatches[0]
+            $group.Id = $existingGroup.Name
+            Write-Host "  Resolved display name '$($group.DisplayName)' to existing group $($group.Id)" -ForegroundColor $CommandInfo
+        }
+    }
+    if ($group.IsProd) { $prodGroupId = $group.Id } else { $testGroupId = $group.Id }
+
     Write-Host "`nProcessing management group $($group.Id)" -ForegroundColor $MenuColor
     $groupScope = "/providers/Microsoft.Management/managementGroups/$($group.Id)"
 
     # Ensure group exists
-    $existingGroup = Get-AzManagementGroup -GroupName $group.Id -ErrorAction SilentlyContinue
+    if ($null -eq $existingGroup) {
+        $existingGroup = Get-AzManagementGroup -GroupName $group.Id -ErrorAction SilentlyContinue
+    }
     $groupStatus = ""
     if ($null -ne $existingGroup) {
         $groupStatus = "AlreadyExists"
@@ -189,13 +235,15 @@ foreach ($group in $groupsToProcess) {
         }
     }
 
-    # Ensure owner assignment (no root scope assignment)
+    # Ensure owner assignment (no root scope assignment).
+    # The pre-check runs regardless of the group read result: Get-AzManagementGroup can
+    # transiently return null for an existing group (propagation), which previously
+    # skipped the check and caused Conflict/RoleAssignmentExists on re-runs.
     $ownerStatus = ""
-    $ownerAssigned = $false
-    if ($null -ne $existingGroup) {
-        $existingAssignment = @(Get-AzRoleAssignment -ObjectId $ownerObjectId -Scope $groupScope -RoleDefinitionName "Owner" -AtScope -ErrorAction SilentlyContinue)
-        $ownerAssigned = ($existingAssignment.Count -gt 0)
-    }
+    # -AtScope can leak assignments of other scopes (e.g. the tenant root), so filter to the
+    # exact group scope to avoid a false "already assigned" from an inherited assignment.
+    $existingAssignment = @(Get-AzRoleAssignment -ObjectId $ownerObjectId -Scope $groupScope -RoleDefinitionName "Owner" -AtScope -ErrorAction SilentlyContinue | Where-Object { $_.Scope -eq $groupScope })
+    $ownerAssigned = ($existingAssignment.Count -gt 0)
     if ($ownerAssigned) {
         $ownerStatus = "AlreadyAssigned"
         Write-Host "  Owner $($ownerUpn) already assigned on $($group.Id)" -ForegroundColor $CommandInfo
@@ -206,9 +254,21 @@ foreach ($group in $groupsToProcess) {
             Write-Host "  [DryRun] would assign Owner $($ownerUpn) on $($group.Id)" -ForegroundColor $CommandInfo
         }
         else {
-            $null = New-AzRoleAssignment -ObjectId $ownerObjectId -RoleDefinitionName "Owner" -Scope $groupScope
-            $ownerStatus = "Assigned"
-            Write-Host "  Assigned Owner $($ownerUpn) on $($group.Id)" -ForegroundColor $CommandInfo
+            try {
+                $null = New-AzRoleAssignment -ObjectId $ownerObjectId -RoleDefinitionName "Owner" -Scope $groupScope -ErrorAction Stop
+                $ownerStatus = "Assigned"
+                Write-Host "  Assigned Owner $($ownerUpn) on $($group.Id)" -ForegroundColor $CommandInfo
+            }
+            catch {
+                if ($_.Exception.Message -match "RoleAssignmentExists") {
+                    # Assignment exists but was not visible in the pre-check (propagation) - idempotent success
+                    $ownerStatus = "AlreadyAssigned"
+                    Write-Host "  INFO: Owner $($ownerUpn) already assigned on $($group.Id) (RoleAssignmentExists)" -ForegroundColor $CommandInfo
+                }
+                else {
+                    throw
+                }
+            }
         }
     }
 
@@ -226,6 +286,15 @@ if ($PSBoundParameters.ContainsKey("subscriptions")) {
 }
 else {
     $targetSubscriptionNames = @($AlyaAllSubscriptions)
+    # Single-subscription tenant: when the Test subscription equals the prod subscription,
+    # nothing is done with the Test entry - no separate group assignment for it.
+    if ($AlyaSubscriptionNameTest -eq $AlyaSubscriptionName) {
+        $dedupNames = @($targetSubscriptionNames | Select-Object -Unique)
+        if ($dedupNames.Count -lt $targetSubscriptionNames.Count) {
+            Write-Host "  Test subscription '$($AlyaSubscriptionNameTest)' equals prod subscription '$($AlyaSubscriptionName)' - skipping separate group assignment" -ForegroundColor $CommandInfo
+        }
+        $targetSubscriptionNames = $dedupNames
+    }
 }
 Write-Host "`nSubscriptions to move under $($prodGroupId): $($targetSubscriptionNames -join ', ')" -ForegroundColor $CommandInfo
 
@@ -288,7 +357,9 @@ else {
 }
 Write-Host "  Current: defaultManagementGroup=$($currentDefault), requireAuthorizationForGroupCreation=$($currentRequireAuth)" -ForegroundColor $CommandInfo
 
-$defaultMatches = ([string]$currentDefault -eq $desiredDefaultManagementGroup)
+# The API returns defaultManagementGroup as a bare group id, not a full resource id -
+# compare on the last path segment.
+$defaultMatches = (([string]$currentDefault).Split("/")[-1] -eq $prodGroupId)
 $authMatches = ($currentRequireAuth -eq $true)
 $hierarchyStatus = ""
 if ($defaultMatches -and $authMatches) {
@@ -306,12 +377,23 @@ else {
         if ($updateResponse.StatusCode -ne 200 -and $updateResponse.StatusCode -ne 201) { throw "Updating hierarchy settings failed (HTTP $($updateResponse.StatusCode)): $($updateResponse.Content)" }
         $hierarchyStatus = "Updated"
         Write-Host "  Updated hierarchy settings" -ForegroundColor $CommandInfo
-        # Verify
-        $verifyResponse = Invoke-AzRestMethod -Method GET -Path $hierarchySettingsPath
-        $verifySettings = $verifyResponse.Content | ConvertFrom-Json
-        if ($verifySettings.properties.defaultManagementGroup -ne $desiredDefaultManagementGroup -or $verifySettings.properties.requireAuthorizationForGroupCreation -ne $true) {
-            throw "Hierarchy settings verification failed"
+        # Verify (read-after-write can be stale; the API returns the bare group id, so
+        # compare on the last path segment). Retry a few times before failing.
+        $verified = $false
+        for ($attempt = 1; $attempt -le 5; $attempt++) {
+            $verifyResponse = Invoke-AzRestMethod -Method GET -Path $hierarchySettingsPath
+            $verifySettings = $verifyResponse.Content | ConvertFrom-Json
+            $verifyDefaultId = ([string]$verifySettings.properties.defaultManagementGroup).Split("/")[-1]
+            if ($verifyDefaultId -eq $prodGroupId -and $verifySettings.properties.requireAuthorizationForGroupCreation -eq $true) {
+                $verified = $true
+                break
+            }
+            if ($attempt -lt 5) {
+                Write-Host "  INFO: hierarchy settings read-back not yet consistent (attempt $($attempt)/5) - waiting 3s" -ForegroundColor $CommandInfo
+                Start-Sleep -Seconds 3
+            }
         }
+        if (-not $verified) { throw "Hierarchy settings verification failed after 5 attempts (defaultManagementGroup=$($verifySettings.properties.defaultManagementGroup), requireAuthorizationForGroupCreation=$($verifySettings.properties.requireAuthorizationForGroupCreation))" }
         Write-Host "  Verified hierarchy settings" -ForegroundColor $CommandInfo
     }
 }

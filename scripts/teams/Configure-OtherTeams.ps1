@@ -71,7 +71,7 @@ Start-Transcript -Path "$($AlyaLogs)\data\teams\Create-Teams-$($AlyaTimeString).
 
 # Constants
 $owerwriteMembersOwnersGuests = $false
-$teamPicturePath = "$PSScriptRoot\..\azure\publicStorage\logos\LogoRectD.png"
+$teamPicturePath = $AlyaLogoUrlQuadDark
 $teams = @(  
     <#  
     @{

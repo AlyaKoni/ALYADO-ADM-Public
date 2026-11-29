@@ -99,7 +99,7 @@ $wiMin = 999999
 $wiMax = 0
 for ($i=1; $i -le 2100; $i++)
 {
-    $url = "https://mobimo.visualstudio.com/_apis/wit/workitems?ids=$($i)&api-version=4.1"
+    $url = "https://alyaconsulting.visualstudio.com/_apis/wit/workitems?ids=$($i)&api-version=4.1"
     $result = $null
     try {
         $result = Invoke-RestMethod -Uri $url -Method Get -Headers @{Authorization=("Basic {0}" -f $base64AuthInfo)} -ErrorAction SilentlyContinue
@@ -114,7 +114,7 @@ for ($i=1; $i -le 2100; $i++)
         $proj = $item.fields."System.TeamProject"
         if ($fromUsers -contains $assTo)
         {
-            $url = "https://mobimo.visualstudio.com/_apis/wit/workitems/$($i)?api-version=4.1"
+            $url = "https://alyaconsulting.visualstudio.com/_apis/wit/workitems/$($i)?api-version=4.1"
             $body = '[{"op": "add","path": "/fields/System.AssignedTo","value": "'+$toUser+'"}]'
             Invoke-RestMethod -Uri $url -Method PATCH -ContentType "application/json-patch+json" -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -Headers @{Authorization=("Basic {0}" -f $base64AuthInfo)} -ErrorAction SilentlyContinue
         }

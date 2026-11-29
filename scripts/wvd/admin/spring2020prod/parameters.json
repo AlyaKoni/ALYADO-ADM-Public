@@ -21,7 +21,7 @@
             "value": null
         },
         "administratorAccountUsername": {
-            "value": "konrad.brunner@swissshooting.ch"
+            "value": "konrad.brunner@alyaconsulting.ch"
         },
         "administratorAccountPassword": {
             "value": null
@@ -49,7 +49,7 @@
                     "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6Ijk3NkE4Q0I1MTQwNjkyM0E4MkU4QUQ3MUYzQjE4NzEyN0Y2OTRDOTkiLCJ0eXAiOiJKV1QifQ.eyJSZWdpc3RyYXRpb25JZCI6ImMyMDExZWQ1LTQ0OGMtNDczYi1hMWIyLTdiNzNmNjI3OTU4MCIsIkJyb2tlclVyaSI6Imh0dHBzOi8vcmRicm9rZXItZy1ldS1yMC53dmQubWljcm9zb2Z0LmNvbS8iLCJEaWFnbm9zdGljc1VyaSI6Imh0dHBzOi8vcmRkaWFnbm9zdGljcy1nLWV1LXIwLnd2ZC5taWNyb3NvZnQuY29tLyIsIkVuZHBvaW50UG9vbElkIjoiMTA1MThkZTAtMGZkNC00Y2JiLWIyNzItNDMwYTU2NDllODYwIiwiR2xvYmFsQnJva2VyVXJpIjoiaHR0cHM6Ly9yZGJyb2tlci53dmQubWljcm9zb2Z0LmNvbS8iLCJHZW9ncmFwaHkiOiJFVSIsIkdsb2JhbEJyb2tlclJlc291cmNlSWRVcmkiOiJodHRwczovLzEwNTE4ZGUwLTBmZDQtNGNiYi1iMjcyLTQzMGE1NjQ5ZTg2MC5yZGJyb2tlci53dmQubWljcm9zb2Z0LmNvbS8iLCJCcm9rZXJSZXNvdXJjZUlkVXJpIjoiaHR0cHM6Ly8xMDUxOGRlMC0wZmQ0LTRjYmItYjI3Mi00MzBhNTY0OWU4NjAucmRicm9rZXItZy1ldS1yMC53dmQubWljcm9zb2Z0LmNvbS8iLCJEaWFnbm9zdGljc1Jlc291cmNlSWRVcmkiOiJodHRwczovLzEwNTE4ZGUwLTBmZDQtNGNiYi1iMjcyLTQzMGE1NjQ5ZTg2MC5yZGRpYWdub3N0aWNzLWctZXUtcjAud3ZkLm1pY3Jvc29mdC5jb20vIiwibmJmIjoxNjI4MTY2MjIwLCJleHAiOjE2MjgyNTI2MTksImlzcyI6IlJESW5mcmFUb2tlbk1hbmFnZXIiLCJhdWQiOiJSRG1pIn0.EHAHPvU1NJZS4xeDV2SdLwsiUDGF4yhM9HZf-B_3vte_FwPHFTGef-YeHuX9XkMNGZT-YTPW378UiHWhzgBba-TUDlnmkAk1xK4--6eit3GVkAhc6Es2tes8UhV7tajO3TYagjS_oa4TeaAJ2P5zNwPtjAV6wfLItce9G7m43oFJsZ6L_gQ4EdnGnAm3jiOVjKthTLeTCsAqu1ViqABcvEXgdmZj-sy99nBLnUDcbOVI8ReJgZMVA1JYKBtJbGQ1OKzda4GT273IfxgeHM5OvxCCkMAOyq0G3wy-pW7jLHKlelX9gzRBzS2GWgwjzTpAcmV-VJj75ogiSnYqDuevzA",
                     "registrationTokenOperation": "None"
                 },
-                "vmTemplate": "{\"domain\":\"swissshooting.ch\",\"galleryImageOffer\":\"office-365\",\"galleryImagePublisher\":\"MicrosoftWindowsDesktop\",\"galleryImageSKU\":\"20h2-evd-o365pp-g2\",\"imageType\":\"Gallery\",\"imageUri\":null,\"customImageId\":null,\"namePrefix\":\"alyapinfvd41\",\"osDiskType\":\"Premium_LRS\",\"useManagedDisks\":true,\"vmSize\":{\"id\":\"Standard_D4s_v4\",\"cores\":4,\"ram\":16},\"galleryItemId\":\"microsoftwindowsdesktop.office-36520h2-evd-o365pp-g2\"}",
+                "vmTemplate": "{\"domain\":\"alyaconsulting.ch\",\"galleryImageOffer\":\"office-365\",\"galleryImagePublisher\":\"MicrosoftWindowsDesktop\",\"galleryImageSKU\":\"20h2-evd-o365pp-g2\",\"imageType\":\"Gallery\",\"imageUri\":null,\"customImageId\":null,\"namePrefix\":\"alyapinfvd41\",\"osDiskType\":\"Premium_LRS\",\"useManagedDisks\":true,\"vmSize\":{\"id\":\"Standard_D4s_v4\",\"cores\":4,\"ram\":16},\"galleryItemId\":\"microsoftwindowsdesktop.office-36520h2-evd-o365pp-g2\"}",
                 "preferredAppGroupType": "Desktop",
                 "migrationRequest": null,
                 "cloudPcResource": false,
@@ -122,7 +122,7 @@
             "value": false
         },
         "domain": {
-            "value": "swissshooting.ch"
+            "value": "alyaconsulting.ch"
         },
         "aadJoin": {
             "value": false

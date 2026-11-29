@@ -70,7 +70,7 @@ Base Configuration : https://alyaconsulting.ch/Solutions/AlyaBasisKonfiguration.
 
 [CmdletBinding()]
 Param(
-    [string]$hostpoolShareServer = "alyapinfserv001.alyaconsulting.ch",
+    [string]$hostpoolShareServer = "alyapserver001.alyaconsulting.ch",
     [string]$hostpoolShareName = "alyapinfavdh003$",
     [string[]]$LocalAdmins = @("konrad.brunner@alyaconsulting.ch", "alyaconsulting.ch\AAD DC Administrators")
 )

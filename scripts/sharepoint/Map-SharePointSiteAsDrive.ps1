@@ -43,7 +43,7 @@ Maps a specified SharePoint Online site as a local network drive.
 The Map-SharePointSiteAsDrive.ps1 script connects a SharePoint Online site to a local drive letter, allowing users to access document libraries as if they were local folders. The script validates that the WebClient service is running, checks if the SharePoint site is in the trusted sites zone, and handles user authentication through the default browser if required. Logging is enabled to capture the execution details of the mapping process.
 
 .PARAMETER SharePointUrl
-Specifies the URL of the SharePoint Online site to map. Defaults to https://alyaconsulting031.sharepoint.com.
+Specifies the URL of the SharePoint Online site to map. Defaults to https://alyaconsulting.sharepoint.com.
 
 .PARAMETER DriveLetter
 Defines the local drive letter to use for the mapped SharePoint site. Defaults to S.
@@ -71,7 +71,7 @@ Base Configuration : https://alyaconsulting.ch/Solutions/AlyaBasisKonfiguration.
 Param  
 (
     [Parameter(Mandatory=$false)]
-    [string]$SharePointUrl = "https://alyaconsulting031.sharepoint.com",
+    [string]$SharePointUrl = "https://alyaconsulting.sharepoint.com",
     [Parameter(Mandatory=$false)]
     [string]$DriveLetter = "S",
     [Parameter(Mandatory=$false)]

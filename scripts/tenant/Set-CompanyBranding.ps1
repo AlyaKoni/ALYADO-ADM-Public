@@ -37,6 +37,7 @@
     18.10.2026 Konrad Brunner       Ensured TEMP is set (null on Linux)
     18.10.2026 Konrad Brunner       Removed final pause (automated setup)
     26.10.2026 Konrad Brunner       Create default branding via Graph PATCH (Accept-Language: 0)
+    24.11.2026 Konrad Brunner       Create default branding via initial en-US localization (auto-provisions default), then PATCH
 
 #>
 
@@ -73,7 +74,7 @@ Base Configuration : https://alyaconsulting.ch/Solutions/AlyaBasisKonfiguration.
 [CmdletBinding()]
 Param(
     [Parameter(Mandatory=$false)]
-	[object]$seleniumBrowser = $null
+	[object]$browser = $null
 )
 
 # Reading configuration
@@ -102,20 +103,6 @@ Write-Host "`n`n=====================================================" -Foregrou
 Write-Host "Tenant | Set-CompanyBranding | Azure" -ForegroundColor $CommandInfo
 Write-Host "=====================================================`n" -ForegroundColor $CommandInfo
 
-# Configuring browser
-if ($seleniumBrowser) {
-    $browser = $seleniumBrowser
-} else {
-	if (-Not $browser)
-	{
-		if ($Global:AlyaSeleniumBrowser) {
-			$browser = $Global:AlyaSeleniumBrowser
-		} else {
-			$browser = Get-SeleniumChromeBrowser
-		}
-	}
-}
-
 # Getting organisation
 Write-Host "Getting organisation" -ForegroundColor $CommandInfo
 $org = Get-MgBetaOrganization -OrganizationId $AlyaTenantId
@@ -141,8 +128,20 @@ try
 {
     try
     {
-        # Creating default branding via Graph: header "Accept-Language: 0" addresses the default branding object
+        # Creating default branding via Graph: the default object (id "0") cannot be created
+        # directly (POST id=0 -> 400 InvalidValue; PATCH -> 404 while absent). Creating a real
+        # localization auto-provisions the default branding; the default values are then
+        # patched via header "Accept-Language: 0". Verified on ALYA 24.11.2026.
         Write-Warning "Branding does not exist, creating default branding via Graph"
+        $initLocalePayload = @{
+            id               = "en-US"
+            backgroundColor  = $AlyaAzureBrandingBackgroundColor
+            signInPageText   = $AlyaAzureBrandingSignInPageTextEn
+            usernameHintText = $AlyaAzureBrandingUsernameHintTextEn
+        } | ConvertTo-Json
+        Invoke-MgGraphRequest -Method POST -Uri "$AlyaGraphEndpoint/beta/organization/$AlyaTenantId/branding/localizations" `
+            -Body $initLocalePayload |
+            Out-Null
         $brandingPayload = @{
             backgroundColor  = $AlyaAzureBrandingBackgroundColor
             signInPageText   = $AlyaAzureBrandingSignInPageTextDefault
@@ -155,6 +154,7 @@ try
         $branding = Get-MgBetaOrganizationBranding -OrganizationId $AlyaTenantId
     } catch
     {
+        Write-Warning $_
         Write-Warning "Creating default branding via Graph failed: $($_.Exception.Message)"
         Write-Warning "Please create default branding on the following page"
         Write-Warning "https://portal.azure.com/#view/Microsoft_AAD_IAM/ActiveDirectoryMenuBlade/~/LoginTenantBranding"

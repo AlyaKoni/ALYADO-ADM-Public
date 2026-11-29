@@ -13,7 +13,7 @@ Get session
 	Get-PSSession | Remove-PSSession
 	$ExchUserPasswordForRunAsAccount = "`$dfc95cb9-99d6-4633-b10e-33aae6b67fdb!"
 	$SecExchUserPasswordForRunAsAccount = ConvertTo-SecureString $ExchUserPasswordForRunAsAccount -AsPlainText -Force
-	$ExchangeCredential = New-Object System.Management.Automation.PSCredential ("LmagExchangeServiceUser@alyaconsulting031.onmicrosoft.com", $SecExchUserPasswordForRunAsAccount)
+	$ExchangeCredential = New-Object System.Management.Automation.PSCredential ("AlyaExchangeServiceUser@alyaconsulting.onmicrosoft.com", $SecExchUserPasswordForRunAsAccount)
 	$Session = New-PSSession –ConfigurationName Microsoft.Exchange -ConnectionUri https://outlook.office365.com/powershell-liveid/ -Credential $ExchangeCredential -Authentication Basic -AllowRedirection
 	Import-PSSession -Session $Session -DisableNameChecking:$true -AllowClobber:$true
 	...

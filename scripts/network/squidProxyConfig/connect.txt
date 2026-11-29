@@ -1,1 +1,1 @@
-ssh alyapinfserv00Xadmin@alyapinfserv00X.westeurope.cloudapp.azure.com
+ssh alyapserver00Xadmin@alyapserver00X.westeurope.cloudapp.azure.com

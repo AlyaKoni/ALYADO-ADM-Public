@@ -74,7 +74,7 @@ Start-Transcript -Path "$($AlyaLogs)\scripts\teams\Configure-CloudConfigTeam-$($
 [string]$Description = "Team fuer die Dokumentation der Cloud Konfiguration."
 [string]$Visibility = "Private"
 [string[]]$Owners = $AlyaTeamsNewAdmins
-[string]$TeamPicturePath = $AlyaLogoUrlQuad
+[string]$TeamPicturePath = $AlyaLogoUrlQuadDark
 
 # Checking modules
 Write-Host "Checking modules" -ForegroundColor $CommandInfo

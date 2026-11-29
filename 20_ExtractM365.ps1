@@ -32,6 +32,7 @@
     ---------- -------------------- ----------------------------
     05.11.2025 Konrad Brunner       Initial version
     06.02.2026 Konrad Brunner       Added powershell documentation
+    25.11.2026 Konrad Brunner       Export-Configuration in isolierten Kindprozess ausgelagert (MSAL-Konflikt Az/PnP in DevOps)
 
 #>
 
@@ -40,7 +41,7 @@
 Extracts the SharePoint configuration from a Microsoft 365 environment and logs the process.
 
 .DESCRIPTION
-The 20_ExtractM365.ps1 script is part of the Alya Base Configuration. It loads the environment configuration, starts a PowerShell transcript for logging operations, executes the SharePoint configuration export process using the Export-Configuration.ps1 script located in the SharePoint scripts folder, and stops the transcript after completion. The script is designed to be run in an environment prepared by the Alya Base Configuration framework.
+The 20_ExtractM365.ps1 script is part of the Alya Base Configuration. It loads the environment configuration, starts a PowerShell transcript for logging operations, executes the SharePoint configuration export process using the Export-Configuration.ps1 script located in the SharePoint scripts folder inside an isolated child pwsh process, and stops the transcript after completion. The isolation ensures PnP.PowerShell's bundled Microsoft.Identity.Client loads before Az.Accounts, avoiding the assembly-version conflict ("Method not found: AuthenticationManager.CreateWithCertificate") that occurs when the Azure DevOps AzurePowerShell task preloads Az.Accounts in the same process. The script is designed to be run in an environment prepared by the Alya Base Configuration framework.
 
 .INPUTS
 None. The script does not accept pipeline input.
@@ -71,7 +72,23 @@ Start-Transcript -Path "$($AlyaLogs)\20_ExtractM365-$($AlyaTimeString).log" -Inc
 Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++" -ForegroundColor $CommandInfo
 Write-Host "Extracting SharePoint configuration" -ForegroundColor $CommandInfo
 Write-Host "+++++++++++++++++++++++++++++++++++++++++++++++" -ForegroundColor $CommandInfo
-& "$($AlyaScripts)\sharepoint\Export-Configuration.ps1" -ExportGitFriendly $true
+# Export-Configuration in einem isolierten Kindprozess ausführen.
+# Grund: Az.Accounts und PnP.PowerShell MSAL inkompatibilität
+LoginTo-PnPDevOpsPreparation
+$exportScriptPath = "$($AlyaScripts)\sharepoint\Export-Configuration.ps1"
+$isolatedName = "M365Export"
+Start-IsolatedProcess -name $isolatedName -modules @("PnP.PowerShell") -parentTranscriptPath "$($AlyaLogs)\20_ExtractM365-$($AlyaTimeString).log"
+try
+{
+    Write-Host "Starting isolated"
+    $null = Invoke-IsolatedProcess -name $isolatedName -scriptBlock {
+        & $exportScriptPath -ExportGitFriendly $true
+    } -arguments @{ exportScriptPath = $exportScriptPath }
+}
+finally
+{
+    Stop-IsolatedProcess -name $isolatedName
+}
 
 # Stopping Transcript
 Stop-Transcript
@@ -79,8 +96,8 @@ Stop-Transcript
 # SIG # Begin signature block
 # MII2OwYJKoZIhvcNAQcCoII2LDCCNigCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCAQFGcPcGDKpi0W
-# IhfeXLcAlya8BKyLPoYZ10z+9qwhNKCCFIswggWiMIIEiqADAgECAhB4AxhCRXCK
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCBNtMZHdt0B8sLK
+# MCo14+om1eoEfIJbVI79KbUlNAMYJ6CCFIswggWiMIIEiqADAgECAhB4AxhCRXCK
 # Qc9vAbjutKlUMA0GCSqGSIb3DQEBDAUAMEwxIDAeBgNVBAsTF0dsb2JhbFNpZ24g
 # Um9vdCBDQSAtIFIzMRMwEQYDVQQKEwpHbG9iYWxTaWduMRMwEQYDVQQDEwpHbG9i
 # YWxTaWduMB4XDTIwMDcyODAwMDAwMFoXDTI5MDMxODAwMDAwMFowUzELMAkGA1UE
@@ -194,42 +211,42 @@ Stop-Transcript
 # YWxTaWduIG52LXNhMTIwMAYDVQQDEylHbG9iYWxTaWduIEdDQyBSNDUgRVYgQ29k
 # ZVNpZ25pbmcgQ0EgMjAyMAIMH+53SDrThh8z+1XlMA0GCWCGSAFlAwQCAQUAoHww
 # EAYKKwYBBAGCNwIBDDECMAAwGQYJKoZIhvcNAQkDMQwGCisGAQQBgjcCAQQwHAYK
-# KwYBBAGCNwIBCzEOMAwGCisGAQQBgjcCARUwLwYJKoZIhvcNAQkEMSIEIHC8SkRx
-# mN3RLXMfTCtX/Y9Rsnxgd4eLICDfvLfqTxhIMA0GCSqGSIb3DQEBAQUABIICAHeN
-# TqQUuHloiKzMBbIxIeXuez8MipP2CVD2DSvu38ePYocagyF6qRwgdB3NEdK3eKoi
-# k18PvkkK7XnGJttC07sXjr3T5HCEjvrA31DFCvzffIno8vOBNos+4LJEaZsG/iJb
-# uSHriF/ucdmscraz7AEU9kE/sLhiDiFE1FNxKeLEs+Z5/jQ+YqXjCqgRDPI5voF/
-# 9g5Y+oK3Imtixo0TUhpDACIBkM7y5yOs2+J0Fu5WxaUo+M+5ZW8v1Cn+Solv4Quj
-# KnDv334tWwZ2m9HiZv/uG2Uxs3JZpHJXj1xtVDFFjeFVMj2yLUKssukSGW16rtAq
-# lcXyjWAUveNyK7Bfdhk8m1njY7f0qT520fvxKoNYjgMg4GqEwM5EulNkQRd9WcXW
-# MNExZXhT2qXQKZpB3789KOI20KWtdGnjNbpR63wUnVzIM0kBHkKGGL/n9zsh2Rql
-# Ora9sD9H1bgGaBoAPma6Vt4deaHuz9VdrnFNdShvV66R/F5aFN06jYEVpC8aBERn
-# WbkE6+3r58X+tY5FDgKD/W+WczvBtJ+ebYy9Y5b2ct+9gk9BZE8Htu7DfUXfsqBh
-# cMNsowqtw1MhGrp5iXgfDOd+sF3Wa76G2BD/4JNdeRySRbBdPHPOYCA/cgn5BMKf
-# 4W4ay0BLr9uHKrT85DD5f5ZOCGKVqnmGWHRZBkZMoYId7TCCHekGCisGAQQBgjcD
+# KwYBBAGCNwIBCzEOMAwGCisGAQQBgjcCARUwLwYJKoZIhvcNAQkEMSIEIEliwGkS
+# G3jSrFozfhQOKnZ47llZOPn81ew74Vc/86gLMA0GCSqGSIb3DQEBAQUABIICADqN
+# rrzmnQhA9pjd3oTqPvseU8nCUrDWpX7AzD0LHZrjoS2fhcJg6HxZfyCXbyHK4hAt
+# TMTOQ0pqFEA44C/iBWSagGV+8eYhDr4UBOf/dyy1fxEojSO11tyT0BqG7qvTO08H
+# nB5zt1Zn7jGvC8v/K3jK0H6Lqf0oFOCOuz618GTuf7H/1Ad3Ho1E1eERrKRnXiiq
+# ub+/TWYonXkr0YOpBqujcq4Pqj0cNx6BuY6U3nBIfCLYa2FSv+5rvZndcNuF59Kq
+# HKpVOj7jMHQ+xpaDrVeUAKyO2knN53lCJg/Odm/HBvByEgNbt+IAA6hmK00i4fcP
+# nu4g9ULQ5GEd3ZzJBSPrtcEFPCpSHh1Omaa3JMGDsY6fXWA6nXOGamUESJoms7JP
+# ypLaKNMDxbn5jPXxn46MPKKco8TYOG4O4lmeDfGsv53AnarjjTYW6OMaOVDuPl1j
+# U73xxpxHWOK9WurL5Q6yeYRkMtODzqfPSOps/ppOv2+3pBjQ7nIn1NifcVjw2sIh
+# gTgz6mMwwAYoMMV50Q/Sxn+frS7fbNYLsjxVjrTai5LwZ8l87gwLqbOTncCZZy2F
+# Mrbx3ZdQPSnOEkFAgXVa/Sh5OC/TdrGCRjRyfdYNN3TC98Vne3eIhlt3fJBZvnT2
+# Jo0jpEugwvK5507b5cF7XDl1lIONpXlYqtFJ+L/ZoYId7TCCHekGCisGAQQBgjcD
 # AwExgh3ZMIId1QYJKoZIhvcNAQcCoIIdxjCCHcICAQMxDTALBglghkgBZQMEAgIw
 # geQGCyqGSIb3DQEJEAEEoIHUBIHRMIHOAgEBBgsrBgEEAaAyAgMCAjAxMA0GCWCG
-# SAFlAwQCAQUABCCTCpPAXeiaT1RzqUgIPlgdvTTK2DpOguSgQU2dWWCbmgIUd7f/
-# mu7Ynve0s6MI/03PbwBMKOMYDzIwMjYwOTEyMDcyODM2WjADAgEBoF2kWzBZMQsw
+# SAFlAwQCAQUABCA+2qt1/KcLwY7yoTiTvNUaolSVAE+nXeuZa9R5QmRM9gIUPsOu
+# oUsA6j1x6UtzDjU3d9rFuTYYDzIwMjYxMTI1MjMyMDMwWjADAgEBoF2kWzBZMQsw
 # CQYDVQQGEwJCRTEZMBcGA1UEChMQR2xvYmFsU2lnbiBudi1zYTEvMC0GA1UEAxMm
-# R2xvYmFsc2lnbiBSNDUgVFNBIGZvciBDb2RlU2lnbiAyMDI1MTCgghlgMIIGijCC
-# BHKgAwIBAgIRAIRyP8GVzBbx2yui9mDfK+QwDQYJKoZIhvcNAQEMBQAwXjELMAkG
+# R2xvYmFsc2lnbiBSNDUgVFNBIGZvciBDb2RlU2lnbiAyMDI2MTCgghlgMIIGijCC
+# BHKgAwIBAgIRAIbdZlhVqkp1Nz9GwRvGNnowDQYJKoZIhvcNAQEMBQAwXjELMAkG
 # A1UEBhMCQkUxGTAXBgNVBAoTEEdsb2JhbFNpZ24gbnYtc2ExNDAyBgNVBAMTK0ds
-# b2JhbFNpZ24gT2ZmbGluZSBSNDUgVGltZXN0YW1waW5nIENBIDIwMjUwHhcNMjUx
-# MDE1MDcyNTA0WhcNMzcwMTEwMDAwMDAwWjBZMQswCQYDVQQGEwJCRTEZMBcGA1UE
+# b2JhbFNpZ24gT2ZmbGluZSBSNDUgVGltZXN0YW1waW5nIENBIDIwMjUwHhcNMjYx
+# MDIyMDkyNzI4WhcNMzgwMTE3MDAwMDAwWjBZMQswCQYDVQQGEwJCRTEZMBcGA1UE
 # ChMQR2xvYmFsU2lnbiBudi1zYTEvMC0GA1UEAxMmR2xvYmFsc2lnbiBSNDUgVFNB
-# IGZvciBDb2RlU2lnbiAyMDI1MTAwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGK
-# AoIBgQDRSo2hjYZASCijCQSc2RMQPPKojE/xf4Uija2JnsJ7Snl2gDoxKjQ9HcU6
-# rVD8pgy1sBKdVxtLLFhY3gzY/PA2iwIs6ZzCnxshtjShsN1RyzRrzc4Fq+0xQx6q
-# ADUMn96mqHE/0ok53DPbmpBkkUDytGM79nQfw9WVymYgA+TkbA0/QOmPNNJIZ6Cj
-# X0t3wJfhL0caiXthBBMEWKxT5v2U7ZRbCq/DVDXA9oX1iFVBVaBpx57MLL00nyHu
-# x0InYS7Rr54M3tNhm7+0maxpyTFa51uY1PHtTJMup/l3RGooQ5YweCH2hDoUNwKO
-# C7QkFbklhPdq27EXkueg8qLOnRDmVO1r+B1yMAbl6QuV0L+OPB1SKBAPpmIFklmJ
-# 0SoibbUqxsTzejjdI+ywQLUcXilogwKWsJ46h6wjlU5AVqT7FEBYzWCTt6hf7SLQ
-# bPGs02Ba8oaaNfo0SL+aApN94luEB/wuE1lgptrckLzbQlCp56OgkAJYpqYuui+T
-# fueCIU0CAwEAAaOCAcYwggHCMA4GA1UdDwEB/wQEAwIHgDAWBgNVHSUBAf8EDDAK
-# BggrBgEFBQcDCDAMBgNVHRMBAf8EAjAAMB0GA1UdDgQWBBQy+tPhB2gnkGsI0j8d
-# PIxlNigGGTAfBgNVHSMEGDAWgBR3AjsBMQ8edHfDSMjDB2NViKU7ojCBpQYIKwYB
+# IGZvciBDb2RlU2lnbiAyMDI2MTAwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGK
+# AoIBgQCfPFHiES65Z5rIUbMftkObBF2NDVWSFgUldV4gCL34MaybU3gX11HfgXmO
+# TMSf7uj7nV/tmD5XONg8M/GU5/ibXX1WowFeXWmP0Kog8tsqle1LEp8Um9I/fcsI
+# QnH0L9GHms599/aAx6bufG8z5slQdBogu3dx8gM5SDrMBaNqoETGLGL2GhjnU3hS
+# sDTvmQNzVldFipsIBk8PjthqfkhFtYGQcF+9Qa35Fsd3CEzTKFy+XRn7L7GHHCvT
+# QErRHOdxw5m4AB2rl2+r9bzxLlKHa88E1b5PSrTIrwflY4aXqhWih+1ZnRP2V83f
+# QFH1kbDGjhhEa80VW/1h2HLhcXyWfFlRQk09/B8wC9UZEwCRehJLbaCfAf1y/KqO
+# S2Ao6cDfPE5ENxXIm6KNRXTPgG1CV2TBbEhfkmKetduLaPi2tEG/+5+qMcnucNAO
+# JYTBQ4A6lcdVXAQbKZD3cYa1H113abUdsGwaKJm8tLhnrXT4GvUwNba3NufQoomI
+# fmnb/NcCAwEAAaOCAcYwggHCMA4GA1UdDwEB/wQEAwIHgDAWBgNVHSUBAf8EDDAK
+# BggrBgEFBQcDCDAMBgNVHRMBAf8EAjAAMB0GA1UdDgQWBBSMpqzuFGrBci3ySycG
+# atwuwl5HxjAfBgNVHSMEGDAWgBR3AjsBMQ8edHfDSMjDB2NViKU7ojCBpQYIKwYB
 # BQUHAQEEgZgwgZUwQgYIKwYBBQUHMAGGNmh0dHA6Ly9vY3NwLmdsb2JhbHNpZ24u
 # Y29tL2dzb2ZmbGluZXI0NXRpbWVzdGFtcGNhMjAyNTBPBggrBgEFBQcwAoZDaHR0
 # cDovL3NlY3VyZS5nbG9iYWxzaWduLmNvbS9jYWNlcnQvZ3NvZmZsaW5lcjQ1dGlt
@@ -237,17 +254,17 @@ Stop-Transcript
 # b2JhbHNpZ24uY29tL2dzb2ZmbGluZXI0NXRpbWVzdGFtcGNhMjAyNS5jcmwwVgYD
 # VR0gBE8wTTAIBgZngQwBBAIwQQYJKwYBBAGgMgEeMDQwMgYIKwYBBQUHAgEWJmh0
 # dHBzOi8vd3d3Lmdsb2JhbHNpZ24uY29tL3JlcG9zaXRvcnkvMA0GCSqGSIb3DQEB
-# DAUAA4ICAQCOrnCmj0eGkYpuniz6/WFm91s6KjnhkMKYlbcftgpMBtlhysVniEOf
-# BvhcvoFQw4AOHG9NRVvZpkBnag5Dt1HM3Jg21gRVCBwFyP1ET8IDxoflYx5OD4SC
-# NLHs6vCg6rFkNT81v9Zy8u0xXy3WboN5iK/SbTmLGqCrAGJihLLrfIhvddwVrdBy
-# iHteLxgjugT6JQogCSoBF2JqmH0ZBCl515btbTuWZLrQUs5vvl2o98Mdju9yyJRW
-# LzPVcUkRk9d8xBBi638FBOAuo3fcyThGcne7wUOa+TghhwIHbZ3pxTYpgo5cCxEZ
-# sH8EXwiTUTwHf0qesssg/2XdcGH7s0AR4TyOJ2QnAayYOAM/XOBxNzURQg4mhMdP
-# L/F8VCMKj3koJaVcx2akh0B82le/aBU8q2Oa++OwOwiHF5e+f9m+yhyYbwGSogWI
-# V3hgRl+VyKrch8gv35FHr/cVz8n0/CPGRXGiYJZ7P1wOOgYdkMD2iDKVYQby5Ix/
-# xCB0/lSKLnqEoFezfmnCJbGgACVswMsxhJEUjtxEcQc9afalne+IOts0v/yCRikJ
-# snmVbS0x50Dk2OH+VCiU9s/XyzgfC7WzrtQ5diIdc2Ksi3JMTJm4a0LiEIZWitD5
-# +6PokOkQ8+35TsHOwUhs87I/yyJjlIZpAV4Of1/JN8bWVB3Edm4WzjCCBqAwggSI
+# DAUAA4ICAQBD+3HF2/927RAe7SYycVg1Np6s7Nf6GEYVJE0OC26IiS/BuqD+gdOg
+# AhKR+Xx41WefiBSQiMLi35arnuGRq5UAo9uUJtwk7iEd9Nvfxz1sTCKM0HeuEgjH
+# 0WI6wjtrGshHNC8lKqz/7q/qZR8HTZoKGXvMaSgHUXSQ+9AZURA/nIfLAhB/a98v
+# 1/w2XjCUVjUCC5poz0eUj2qeMKxz9h4XZW0cHu34yODeLKZLrxr6d7mn22coVuKH
+# VK4UkrFOKcNoZ+JUApXao7uBIRw0MF7956cyRCcHPn1kjVVQ1FT4qDIc8EV92C/m
+# J4pAekOv4co6RLE9AE6y3tjvGTxuG6hEObE752Ll3DLOC02UN4AEOxcXsAjcLmO5
+# 4XpXdyd4I3ENhoe37hFWjbrIC/z3OMbDBK0pXR7kzw/YlocChy4vzR/qUwGghRAt
+# oOeVdfHTK8hkGOzm1sTM7wb812Sy3Bf4k+HMzBhffvqFw8pe3IZfjcAiCxFZd6OJ
+# nCBtopWfveDlX/bN2XWSYuC+GFzAEa0jA3pC1WLYryZ3D1LBJ86uCVLgGXaGPDoJ
+# cAWR9RGDk7GFiPagFX50UZFUcfBez3A2kK8rpcjWti7UxDM0HKSVlt57sqhw0HQ1
+# kVHneqRzDvz5BnElT+5vmxPdqxhB+sdfew0UBmeOjHa9BSuqyx6qDDCCBqAwggSI
 # oAMCAQICEQCD2oY3t58MhAyUe4QKUngfMA0GCSqGSIb3DQEBDAUAMFMxCzAJBgNV
 # BAYTAkJFMRkwFwYDVQQKExBHbG9iYWxTaWduIG52LXNhMSkwJwYDVQQDEyBHbG9i
 # YWxTaWduIFRpbWVzdGFtcGluZyBSb290IFI0NTAeFw0yNTA3MTYwMzA1MDRaFw00
@@ -350,21 +367,21 @@ Stop-Transcript
 # 4fVmR3l31VRbH60kN8tFWk6gREjI2LCZxRWECfbWSUnAZbjmGnFuoKjxguhFPmzW
 # AtcKZ4MFWsmkEDGCA2EwggNdAgEBMHMwXjELMAkGA1UEBhMCQkUxGTAXBgNVBAoT
 # EEdsb2JhbFNpZ24gbnYtc2ExNDAyBgNVBAMTK0dsb2JhbFNpZ24gT2ZmbGluZSBS
-# NDUgVGltZXN0YW1waW5nIENBIDIwMjUCEQCEcj/BlcwW8dsrovZg3yvkMAsGCWCG
+# NDUgVGltZXN0YW1waW5nIENBIDIwMjUCEQCG3WZYVapKdTc/RsEbxjZ6MAsGCWCG
 # SAFlAwQCAqCCAUEwGgYJKoZIhvcNAQkDMQ0GCyqGSIb3DQEJEAEEMCsGCSqGSIb3
 # DQEJNDEeMBwwCwYJYIZIAWUDBAICoQ0GCSqGSIb3DQEBDAUAMD8GCSqGSIb3DQEJ
-# BDEyBDDXSsUGI/BYqoCyQ505mzaI5vE7atDUUOqInuT+6/4j1TYZunTs92Dktnsv
-# erU9KzowgbQGCyqGSIb3DQEJEAIvMYGkMIGhMIGeMIGbBCCDKtcuUj/erIP6RpS8
-# 58bMJhdkiChmVmWIyK3KOoOFUTB3MGKkYDBeMQswCQYDVQQGEwJCRTEZMBcGA1UE
+# BDEyBDC6EQUlDVMCSJ6GpQ/+xqOENz2TwP8+0Sl5kGhkWQafqMlmrYLRDjwAQ//9
+# GXO+UcUwgbQGCyqGSIb3DQEJEAIvMYGkMIGhMIGeMIGbBCCghDHv7c8v8oswvL+j
+# UVXYRDXjMG40Mj0WjWCq88NCFDB3MGKkYDBeMQswCQYDVQQGEwJCRTEZMBcGA1UE
 # ChMQR2xvYmFsU2lnbiBudi1zYTE0MDIGA1UEAxMrR2xvYmFsU2lnbiBPZmZsaW5l
-# IFI0NSBUaW1lc3RhbXBpbmcgQ0EgMjAyNQIRAIRyP8GVzBbx2yui9mDfK+QwDQYJ
-# KoZIhvcNAQEMBQAEggGA0HniWSvGy/z4FwWU0Tw+i1Yk4h15LDANjx6zJNJcfiQD
-# knAqfN2xZPoaQ1YGcP0t4ry/IkRohCIDYcfNgN/M22asrMWTHYJ9UPjAOSyYJaz0
-# R6QMKE/kzwkFZNpUaD8WMNEpDGKZ8noflUBUkKqz/bRzNHT3VueGLs62edw3fn7t
-# +LpNFCeQXojvjo4lZE2yQZZibs9DH0jr0hsrtY8VEIX6h/+l7bGmJEw5YEFvGtKi
-# /XH/Q9teLpN86xY5TfsTw/6uOuYmB0F6xxmUduXHwN7Yf3zAANHV0ay+sAzHl7Pe
-# fWd55NONX19C0SkBn92A6gF+DdWew7ywdP+nxW3vs6dItg0+t0Fi0ToaNobiPKwS
-# foyXNmTgEzu9HXeRDH5MtUBSEWxZhE2KJSXGFCixTuty8D/QkPMAm5VTdyWUOWmk
-# k0xm2lMoqqF+jeMQ/IhtjnT31frUqlpy3IS6H3YyQXf3hCXo9CtKWuv4rRg73ipa
-# Oq4RDbFhF2UAaFox4SUI
+# IFI0NSBUaW1lc3RhbXBpbmcgQ0EgMjAyNQIRAIbdZlhVqkp1Nz9GwRvGNnowDQYJ
+# KoZIhvcNAQEMBQAEggGAAF36oaOwuBCTg0k7+aIpfPF4kfivgk4sEUaJDQCukbvI
+# uER+ZpF62b+48YLVatuwc5MiRm8OrymJv0ASL6FpkGMU82eNZQaZHUTvAgbiM4nu
+# wuiudZFRmfnNKzWEUdAqU1NUcz5GdG6BgjVCMXw1yHBYhhSBmjJmGRCjvho0lMzt
+# f73XhV3vdDYtfNaGA8+GK4/N7C7TbFhcHApY79kHicxduRqe7qdPQduV6nTLBiak
+# gXamrL1wPSoFocF9FGCzKOXmKGVCEKOPnKS5YR9STze+Q6d1Zn0BkPITMWU+XsVu
+# /8+26mOlOkrmZT4Z3DWxX3LufQ/BUWGKj0ovdotXEivwZ5xv+LOEsDqJpTjSCU2L
+# 4xJr8Ls/naEQa4rZ80lOVvmNZH+qLmd+0uGCnsSgKyhEcwtCRQjqXOmvIwx0kkza
+# UqG3lfT95AHgKaJKBrSvVqjr53J9f74eXvanOxplZP6bLhqW3KoSKj53475yTMhW
+# zC11no4ZsoKQdsjdjN8q
 # SIG # End signature block

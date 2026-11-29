@@ -32,6 +32,7 @@
     ---------- -------------------- ----------------------------
     22.11.2023 Konrad Brunner       Initial Version
     06.02.2026 Konrad Brunner       Added powershell documentation
+    26.11.2026 Konrad Brunner       Continue on error
 
 #>
 
@@ -110,15 +111,15 @@ try
             $mbx = Get-Mailbox $mailboxUpn
             if (-Not $mbx)
             {
-                Write-Warning "  Mailbox not found!!!"
+                Write-Warning "Mailbox $mailboxUpn does not exist"
             }
             else
             {
-                Write-Warning "  Hiding mailox"
+                Write-Warning " Hiding mailbox"
                 Set-Mailbox $mailboxUpn -HiddenFromAddressListsEnabled $true
             }
         } catch {
-            Write-Error "Mailbox $mailboxUpn does not exist" -ErrorAction Continue
+            Write-Warning "Mailbox $mailboxUpn does not exist"
         }
 
     }

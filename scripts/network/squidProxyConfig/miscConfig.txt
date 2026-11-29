@@ -1,6 +1,6 @@
 SEARCH DOMAIN
 sudo vi /etc/systemd/resolved.conf
-  Domains=swissshooting.ch
+  Domains=alyaconsulting.ch
 sudo service systemd-resolved restart
 
 IPFORWARD

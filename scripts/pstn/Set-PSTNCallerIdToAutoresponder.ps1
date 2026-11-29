@@ -43,7 +43,7 @@ Sets the PSTN caller ID in Microsoft Teams to use the specified auto responder (
 This script configures the global caller ID settings in Microsoft Teams so that outbound PSTN calls use the specified resource account (auto attendant) as the calling line identity. It ensures the necessary Microsoft Teams module is installed, connects to Microsoft Teams, retrieves the defined auto attendant and global calling line identity, and updates the caller ID settings accordingly. Logging and environment configuration are managed automatically.
 
 .PARAMETER attendantUpn
-Specifies the User Principal Name (UPN) of the auto attendant resource account to assign as the caller ID. Defaults to "zentrale@schreinereidubs.ch".
+Specifies the User Principal Name (UPN) of the auto attendant resource account to assign as the caller ID. Defaults to "zentrale@alyaconsulting.ch".
 
 .PARAMETER enableUserOverride
 Indicates whether user-level overrides of the caller ID configuration are allowed. Defaults to $false.
@@ -68,7 +68,7 @@ Base Configuration : https://alyaconsulting.ch/Solutions/AlyaBasisKonfiguration.
 [CmdletBinding()]
 Param(
     [ValidateNotNullOrEmpty()]
-    [string]$attendantUpn = "zentrale@schreinereidubs.ch",
+    [string]$attendantUpn = "zentrale@alyaconsulting.ch",
     [bool]$enableUserOverride = $false
 )
 

@@ -520,7 +520,7 @@ if ($mediaEdition -ne $null)
 		if ($mediaEdition -like "*2019*") { $requiredSchemaVersion = 88 }
 		if ($mediaEdition -like "*2022*") { $requiredSchemaVersion = 88 }
 		$schemaVersion = $null
-		$schemDn = "CN=Schema,CN=Configuration,DC=rbzh,DC=ch"
+		$schemDn = "CN=Schema,CN=Configuration,DC=alya,DC=ch"
 		$adObj = Get-AdObject -Identity $schemDn -Properties *
 		$schemaVersion = $adObj.objectVersion
 		if ($schemaVersion -lt $requiredSchemaVersion)

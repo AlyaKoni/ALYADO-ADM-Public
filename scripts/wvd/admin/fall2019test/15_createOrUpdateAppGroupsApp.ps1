@@ -269,7 +269,7 @@ foreach($appGrp in $appsToGroup)
 #Remove-RdsRemoteApp -TenantName $AlyaWvdTenantNameTest -HostPoolName $HostPoolName -AppGroupName "Standard Apps" -Name "DynamicsCRM"
 #Get-RdsRemoteApp -TenantName $AlyaWvdTenantNameTest -HostPoolName $HostPoolName -AppGroupName "Standard Apps" -Name "Quorum"
 #Set-RdsRemoteApp -TenantName $AlyaWvdTenantNameTest -HostPoolName $HostPoolName -AppGroupName "Standard Apps" -Name "Explorer" -CommandLineSetting Allow
-#Set-RdsRemoteApp -TenantName $AlyaWvdTenantNameTest -HostPoolName $HostPoolName -AppGroupName "Standard Apps" -Name "Explorer" -IconPath "C:\SSV\WvdIcons\Explorer.Ico" -IconIndex 0
+#Set-RdsRemoteApp -TenantName $AlyaWvdTenantNameTest -HostPoolName $HostPoolName -AppGroupName "Standard Apps" -Name "Explorer" -IconPath "C:\ALYA\WvdIcons\Explorer.Ico" -IconIndex 0
 
 
 # Stopping Transcript

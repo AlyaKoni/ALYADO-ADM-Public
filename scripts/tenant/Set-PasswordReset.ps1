@@ -44,6 +44,8 @@
     09.11.2026 Konrad Brunner       Migrated tenants: warning that the reconfirmation interval must be maintained manually in the portal
     09.11.2026 Konrad Brunner       Login mode handling: interactive logins set reconfirmation interval and SSPR group scoping via the internal API also on migrated tenants, management app logins warn about manual portal configuration
     09.11.2026 Konrad Brunner       Registration campaign handling removed – campaign is managed separately via Configure-RegistrationCampaign.ps1
+    25.11.2026 Konrad Brunner       Renamed NonInteractive to Interactive (inverted, aligned with other scripts)
+    25.11.2026 Konrad Brunner       Internal API token: resource-specific Get-AzAccessToken with SecureString conversion (ported from Set-PasswordResetOptions.ps1)
 
 #>
 
@@ -56,6 +58,9 @@ The Set-PasswordReset.ps1 script connects to Microsoft Graph and Azure modules t
 
 .PARAMETER alreadyMigratedToAuthMethods
 A Boolean flag indicating whether the tenant has already migrated to centralized authentication methods management. Defaults to $true and influences which SSPR features are enabled.
+
+.PARAMETER Interactive
+$true (default): on configuration errors the script shows manual configuration instructions and pauses for interactive completion. $false: non-interactive mode, the script throws instead of pausing.
 
 .INPUTS
 None. The script does not accept pipeline input but uses environment configuration files.
@@ -76,7 +81,7 @@ Base Configuration : https://alyaconsulting.ch/Solutions/AlyaBasisKonfiguration.
 [CmdletBinding()]
 Param(
     [Nullable[bool]]$alreadyMigratedToAuthMethods = $null,
-    [bool]$NonInteractive = $false
+    [bool]$Interactive = $true
 )
 
 # Reading configuration
@@ -96,7 +101,7 @@ Install-ModuleIfNotInstalled "Microsoft.Graph.Beta.Groups"
 
 # Logging in
 Write-Host "Logging in" -ForegroundColor $CommandInfo
-LoginTo-MgGraph -Scopes @("Directory.Read.All","Policy.Read.All","Policy.ReadWrite.Authorization")
+LoginTo-MgGraph -Scopes @("Directory.Read.All", "Policy.Read.All", "Policy.ReadWrite.Authorization")
 LoginTo-Az -SubscriptionName $AlyaSubscriptionName
 
 # =============================================================
@@ -109,21 +114,18 @@ Write-Host "=====================================================`n" -Foreground
 
 # Configuring SSPR
 $authorizationPolicy = Get-MgBetaPolicyAuthorizationPolicy -AuthorizationPolicyId "authorizationPolicy"
-if ($authorizationPolicy.AllowedToUseSspr -ne $AlyaPasswordResetEnabled)
-{
+if ($authorizationPolicy.AllowedToUseSspr -ne $AlyaPasswordResetEnabled) {
     Write-Warning "AllowedToUseSspr was set to $($authorizationPolicy.AllowedToUseSspr). Setting it now to $($AlyaPasswordResetEnabled)."
     $param = @{
         AllowedToUseSspr = $AlyaPasswordResetEnabled
     }
     Update-MgBetaPolicyAuthorizationPolicy -AuthorizationPolicyId $authorizationPolicy.Id -BodyParameter $param
 }
-else
-{
+else {
     Write-Host "AllowedToUseSspr was already set to $($AlyaPasswordResetEnabled)." -ForegroundColor $CommandSuccess
 }
 
-if (-Not $alreadyMigratedToAuthMethods)
-{
+if (-Not $alreadyMigratedToAuthMethods) {
     $alreadyMigratedToAuthMethods = $false
     # Getting AuthenticationMethodPolicy
     Write-Host "Getting AuthenticationMethodPolicy" -ForegroundColor $CommandInfo
@@ -143,8 +145,7 @@ $isAppOnlyLogin = ($null -ne $mgContext) -and ([string]$mgContext.AuthType -eq "
 if ($isAppOnlyLogin) { Write-Host "Login mode: management app (app-only)" -ForegroundColor $CommandInfo } else { Write-Host "Login mode: interactive (delegated)" -ForegroundColor $CommandInfo }
 
 $hadError = $false
-if ($alreadyMigratedToAuthMethods -And $isAppOnlyLogin)
-{
+if ($alreadyMigratedToAuthMethods -And $isAppOnlyLogin) {
     # The tenant is migrated to the unified authentication methods policy (migrationComplete)
     # and the script runs with an app-only (management app) login. The Azure Portal internal API
     # (main.iam.ad.ext.azure.com) does not support app-only logins. AllowedToUseSspr is already
@@ -170,30 +171,49 @@ if ($alreadyMigratedToAuthMethods -And $isAppOnlyLogin)
     Write-Host "Authentication method options are controlled by the unified authentication methods policy configurations and are not modified by this script." -ForegroundColor $CommandInfo
 
     # The legacy SSPR group scoping (enablementType 1) can't be set via Microsoft Graph.
-    if ($AlyaPasswordResetEnabled -And -Not ([string]::IsNullOrEmpty($AlyaSsprEnabledGroupName)) -And $AlyaSsprEnabledGroupName -ne "PleaseSpecify")
-    {
+    if ($AlyaPasswordResetEnabled -And -Not ([string]::IsNullOrEmpty($AlyaSsprEnabledGroupName)) -And $AlyaSsprEnabledGroupName -ne "PleaseSpecify") {
         Write-Warning "SSPR group scoping ('$($AlyaSsprEnabledGroupName)') can't be set with management app authentication. Please maintain it manually in the Entra portal (Protection > Password reset > Properties) or run this script with an interactive login."
     }
 }
-else
-{
-# Legacy path: Azure Portal internal API (unchanged). Used for non-migrated tenants and for
-# migrated tenants with an interactive (delegated) login, where the internal API is still used
-# to set the registration reconfirmation interval and the SSPR group scoping.
-$amEnabled = "true"
-if ($alreadyMigratedToAuthMethods) { $amEnabled = "false" }
-$apiToken = Get-AzAccessToken
-if (-Not $apiToken)
-{
-    Write-Error "Can't aquire an access token."
-    $hadError = $true
-}
-else
-{
-    if (-Not $AlyaPasswordResetEnabled)
-    {
-        Write-Host "disable password reset for all users."
-        $body = @"
+else {
+    # Legacy path: Azure Portal internal API (unchanged). Used for non-migrated tenants and for
+    # migrated tenants with an interactive (delegated) login, where the internal API is still used
+    # to set the registration reconfirmation interval and the SSPR group scoping.
+    $amEnabled = "true"
+    if ($alreadyMigratedToAuthMethods) { $amEnabled = "false" }
+    # Token for the Azure Portal internal API: it requires the resource https://main.iam.ad.ext.azure.com/
+    # (ARM audience tokens are rejected with InvalidAudience). Az.Accounts 5.x returns the token as
+    # SecureString - convert at the point of use (PtrToStringBSTR, platform-safe). Pattern ported
+    # from Set-PasswordResetOptions.ps1 (verified 19.10.2026).
+    $apiTokenPlain = $null
+    try {
+        $tokenSec = Get-AzAccessToken -ResourceUrl "https://main.iam.ad.ext.azure.com/"
+        if ($tokenSec.Token -is [System.Security.SecureString]) {
+            $apiTokenPlain = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR([System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($tokenSec.Token))
+        }
+        else {
+            $apiTokenPlain = [string]$tokenSec.Token
+        }
+        Write-Host "  got token for resource https://main.iam.ad.ext.azure.com/"
+    }
+    catch {
+        Write-Warning "  can't aquire a token for the resource https://main.iam.ad.ext.azure.com/ ($($_.Exception.Message)). Falling back to the default token."
+        $apiToken = Get-AzAccessToken
+        if ($apiToken.Token -is [System.Security.SecureString]) {
+            $apiTokenPlain = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR([System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($apiToken.Token))
+        }
+        else {
+            $apiTokenPlain = [string]$apiToken.Token
+        }
+    }
+    if ([string]::IsNullOrEmpty($apiTokenPlain)) {
+        Write-Error "Can't aquire an access token."
+        $hadError = $true
+    }
+    else {
+        if (-Not $AlyaPasswordResetEnabled) {
+            Write-Host "disable password reset for all users."
+            $body = @"
 {
     "objectId": "default",
     "enablementType": 0,
@@ -226,11 +246,10 @@ else
     "mobileAppCodeOptionAllowed": $amEnabled
 }
 "@
-    }
-    elseif ([string]::IsNullOrEmpty($AlyaSsprEnabledGroupName) -or $AlyaSsprEnabledGroupName -eq "PleaseSpecify"-or $AlyaSsprEnabledGroupName.Count -eq 0 )
-    {
-        Write-Host "allow password reset for all users."
-        $body = @"
+        }
+        elseif ([string]::IsNullOrEmpty($AlyaSsprEnabledGroupName) -or $AlyaSsprEnabledGroupName -eq "PleaseSpecify" -or $AlyaSsprEnabledGroupName.Count -eq 0 ) {
+            Write-Host "allow password reset for all users."
+            $body = @"
 {
     "objectId": "default",
     "enablementType": 2,
@@ -263,17 +282,15 @@ else
     "mobileAppCodeOptionAllowed": $amEnabled
 }
 "@
-    }
-    else
-    {
-        Write-Host "  allow password reset for group(s) $AlyaSsprEnabledGroupName. "
-        $aGrp = Get-MgBetaGroup -Filter "DisplayName eq '$($AlyaSsprEnabledGroupName)'"
-        if (-Not $aGrp)
-        {
-            Write-Warning "Not able to find group '$($AlyaSsprEnabledGroupName)'"
-            $hadError = $true
         }
-        $body = @"
+        else {
+            Write-Host "  allow password reset for group(s) $AlyaSsprEnabledGroupName. "
+            $aGrp = Get-MgBetaGroup -Filter "DisplayName eq '$($AlyaSsprEnabledGroupName)'"
+            if (-Not $aGrp) {
+                Write-Warning "Not able to find group '$($AlyaSsprEnabledGroupName)'"
+                $hadError = $true
+            }
+            $body = @"
 {
     "objectId": "default",
     "enablementType": 1,
@@ -306,51 +323,50 @@ else
     "mobileAppCodeOptionAllowed": $amEnabled
 }
 "@
-    }
-    if (-Not $hadError)
-    {
-        $header = @{'Authorization'='Bearer '+$apiToken;'Content-Type'='application/json; charset=utf-8';'X-Ms-Command-Name'='PasswordReset - UpdatePasswordResetPolicy';'X-Requested-With'='XMLHttpRequest';'x-ms-client-request-id'=[guid]::NewGuid();'x-ms-correlation-id'=[guid]::NewGuid();}
-        $url = "https://main.iam.ad.ext.azure.com/api/PasswordReset/PasswordResetPolicies?byPassMethodCountCheck=true"
-        try {
-            $resp = Invoke-WebRequestIndep -Uri $url -Headers $header -Method PUT -Body $body
-        } catch {
-            $_.Exception
-            $_.Exception.Response
-            $hadError = $true
+        }
+        if (-Not $hadError) {
+            $header = @{'Authorization' = 'Bearer ' + $apiTokenPlain; 'Content-Type' = 'application/json; charset=utf-8'; 'X-Ms-Command-Name' = 'PasswordReset - UpdatePasswordResetPolicy'; 'X-Requested-With' = 'XMLHttpRequest'; 'x-ms-client-request-id' = [guid]::NewGuid(); 'x-ms-correlation-id' = [guid]::NewGuid(); }
+            $url = "https://main.iam.ad.ext.azure.com/api/PasswordReset/PasswordResetPolicies?byPassMethodCountCheck=true"
+            try {
+                $resp = Invoke-WebRequestIndep -Uri $url -Headers $header -Method PUT -Body $body
+            }
+            catch {
+                # Status and response body only: exception/response objects expose the RequestMessage incl. the bearer token
+                Write-Warning "Internal API call failed: $($_.Exception.Message)"
+                if ($_.Exception.Response) {
+                    Write-Warning "  HTTP status: $([int]$_.Exception.Response.StatusCode)"
+                    try { $respBody = $_.Exception.Response.Content.ReadAsStringAsync().Result; if ($respBody) { Write-Warning "  Response body: $respBody" } } catch {}
+                }
+                $hadError = $true
+            }
         }
     }
 }
-}
 
-if ($hadError)
-{
-    if ($NonInteractive)
-    {
+if ($hadError) {
+    if (-Not $Interactive) {
         throw "Non-interactive mode: exception occurred while configuring password reset options. Please check the error details above and take necessary actions."
     }
     Write-Host "Configuring password reset options" -ForegroundColor $CommandInfo
     Write-Host "You have now to configure password reset options. Pleas browse to"
     Write-Host "  https://portal.azure.com/#blade/Microsoft_AAD_IAM/UsersManagementMenuBlade/PasswordReset"
-    if (-Not $AlyaPasswordResetEnabled)
-    {
+    if (-Not $AlyaPasswordResetEnabled) {
         Write-Host "and disable password reset for all users."
     }
-    elseif ([string]::IsNullOrEmpty($AlyaSsprEnabledGroupName) -or $AlyaSsprEnabledGroupName -eq "PleaseSpecify"-or $AlyaSsprEnabledGroupName.Count -eq 0 )
-    {
+    elseif ([string]::IsNullOrEmpty($AlyaSsprEnabledGroupName) -or $AlyaSsprEnabledGroupName -eq "PleaseSpecify" -or $AlyaSsprEnabledGroupName.Count -eq 0 ) {
         #TODO get groups enabling password reset by licenses
         Write-Host "and allow password reset for all users."
     }
-    else
-    {
+    else {
         Write-Host "and allow password reset for group(s) $AlyaSsprEnabledGroupName. "
     }
     Write-Host "Also configure reset options."
     if (-Not $browser) {
         Start-Process "https://portal.azure.com/#blade/Microsoft_AAD_IAM/UsersManagementMenuBlade/PasswordReset"
-    } else {
-        $browser.Url =  "https://portal.azure.com/#blade/Microsoft_AAD_IAM/UsersManagementMenuBlade/PasswordReset"
     }
-    pause
+    else {
+        $browser.Url = "https://portal.azure.com/#blade/Microsoft_AAD_IAM/UsersManagementMenuBlade/PasswordReset"
+    }
 }
 
 # Stopping Transcript
