@@ -33,6 +33,7 @@
     13.09.2022 Konrad Brunner       Initial version
     06.02.2026 Konrad Brunner       Added powershell documentation
     19.10.2026 Konrad Brunner       Added Interactive parameter; no pause if not interactive
+    29.11.2026 Konrad Brunner       Only warn about unverified action group mail addresses when verification is pending
 
 #>
 
@@ -75,6 +76,7 @@ Start-Transcript -Path "$($AlyaLogs)\scripts\azure\Create-AzureServiceHealthAler
 
 # Constants
 $ResourceGroupName = "$($AlyaNamingPrefix)resg$($AlyaResIdAuditing)"
+$UnverifiedMails = @()
 
 $ActionGroupNameGeneral = "Send general service alerts"
 $ActionGroupNameGeneralShort = "SndGSrvcAlrt"
@@ -162,6 +164,9 @@ if (-Not $actionGroup) {
       -Enabled:$true
 }
 $actionGroup = Get-AzActionGroup -ResourceGroupName $ResourceGroupName -Name $ActionGroupNameGeneral
+
+# Collecting mail receivers with pending verification
+$UnverifiedMails += @($actionGroup.EmailReceivers | Where-Object { $null -ne $_ -and $_.Status -ne "Enabled" } | ForEach-Object { "$($ActionGroupNameGeneral): $($_.EmailAddress)" })
 
 # Checking ServiceHealth log alert general
 Write-Host "Checking ServiceHealth log alert $ServiceHealthLogAlertNameGeneral" -ForegroundColor $CommandInfo
@@ -274,6 +279,9 @@ if (-Not $actionGroup) {
 }
 $actionGroup = Get-AzActionGroup -ResourceGroupName $ResourceGroupName -Name $ActionGroupNameSecurity
 
+# Collecting mail receivers with pending verification
+$UnverifiedMails += @($actionGroup.EmailReceivers | Where-Object { $null -ne $_ -and $_.Status -ne "Enabled" } | ForEach-Object { "$($ActionGroupNameSecurity): $($_.EmailAddress)" })
+
 # Checking ServiceHealth log alert security
 Write-Host "Checking ServiceHealth log alert $ServiceHealthLogAlertNameSecurity" -ForegroundColor $CommandInfo
 $serviceHealthLogAlert = Get-AzActivityLogAlert -ResourceGroupName $ResourceGroupName -Name $ServiceHealthLogAlertNameSecurity -ErrorAction SilentlyContinue
@@ -345,10 +353,13 @@ $json | Set-Content -Path $tempFile.FullName -Encoding UTF8 -Force
 New-AzResourceGroupDeployment -Name ServiceHealthLogAlertNameSecurity -ResourceGroupName $ResourceGroupName -TemplateFile $tempFile.FullName
 Remove-Item -Path $tempFile.FullName -Force -ErrorAction SilentlyContinue
 
-Write-Warning "Please verify now mail addresses in action group $ActionGroupNameGeneral in the Azure Portal if not already done."
-if ($Interactive)
+if ($UnverifiedMails.Count -gt 0)
 {
-    pause
+    Write-Warning ("Please verify now the following mail addresses in action groups via the confirmation link in the mail: " + ($UnverifiedMails -join "; "))
+    if ($Interactive)
+    {
+        pause
+    }
 }
 
 # Stopping Transcript

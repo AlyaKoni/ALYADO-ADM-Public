@@ -33,6 +33,7 @@
     27.01.2026 Konrad Brunner       Initial Version
     06.02.2026 Konrad Brunner       Added powershell documentation
     22.10.2026 Konrad Brunner       Add-PnPFile Path parameter converted via ConvertTo-PlatformPath
+    30.11.2026 Konrad Brunner       Removed unused CurrentResourcesNav request
 
 #>
 
@@ -275,7 +276,6 @@ Add-PnPFile -Connection $siteCon -Path (ConvertTo-PlatformPath "$AlyaTemp\Global
 # Enable global navigation
 Write-Host "Enable global navigation" -ForegroundColor $CommandInfo
 $globalNavEnabled = Invoke-PnPSPRestMethod -Connection $siteCon -Url "$AlyaSharePointUrl/_api/navigation/GlobalNavEnabled" -Method GET -ContentType "application/json;odata=verbose"
-$currentResourcesNav = Invoke-PnPSPRestMethod -Connection $siteCon -Url "$AlyaSharePointUrl/_api/navigation/CurrentResourcesNav" -Method GET -ContentType "application/json;odata=verbose"
 if (-Not $globalNavEnabled.value)
 {
     Invoke-PnPSPRestMethod -Connection $siteCon -Url "$AlyaSharePointUrl/_api/navigationSettings/EnableGlobalNavigation" -Method POST -ContentType "application/json;odata=verbose" -Content "{ `"isEnabled`": true }"

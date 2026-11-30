@@ -33,6 +33,7 @@
     10.11.2023 Konrad Brunner       Initial Version
     06.02.2026 Konrad Brunner       Added powershell documentation
     19.10.2026 Konrad Brunner       Added Interactive parameter; no pause if not interactive
+    29.11.2026 Konrad Brunner       Only warn about unverified action group mail addresses when verification is pending
 
 #>
 
@@ -76,6 +77,7 @@ Start-Transcript -Path "$($AlyaLogs)\data\azure\Create-AzureLogAnalyticsAlertAct
 # Constants
 $AuditingResourceGroupName = "$($AlyaNamingPrefix)resg$($AlyaResIdAuditing)"
 $AuditingResourceGroupTags = $null
+$UnverifiedMails = @()
 
 # Checking modules
 Write-Host "Checking modules" -ForegroundColor $CommandInfo
@@ -164,6 +166,9 @@ function Prepare-ActionGroup ($AuditingSubscriptionName, $AuditingResourceGroupN
             -Enabled:$true
     }
     $actionGroup = Get-AzActionGroup -ResourceGroupName $AuditingResourceGroupName -Name $AuditingActionGroupName
+
+    # Collecting mail receivers with pending verification
+    $script:UnverifiedMails += @($actionGroup.EmailReceivers | Where-Object { $null -ne $_ -and $_.Status -ne "Enabled" } | ForEach-Object { "$($AuditingActionGroupName): $($_.EmailAddress)" })
 }
 
 Prepare-ActionGroup `
@@ -182,10 +187,13 @@ Prepare-ActionGroup `
     -AuditingActionGroupEmails @($AlyaSecurityEmail) `
     -AuditingResourceGroupTags $AuditingResourceGroupTags
 
-Write-Warning "Please verify now mail addresses in action groups AlertSupportByMail and AlertSecurityByMail in the Azure Portal."
-if ($Interactive)
+if ($UnverifiedMails.Count -gt 0)
 {
-    pause
+    Write-Warning ("Please verify now the following mail addresses in action groups via the confirmation link in the mail: " + ($UnverifiedMails -join "; "))
+    if ($Interactive)
+    {
+        pause
+    }
 }
 
 # Stopping Transcript

@@ -34,6 +34,7 @@
 
     06.02.2026 Konrad Brunner       Added powershell documentation
     19.10.2026 Konrad Brunner       Added Interactive parameter; no pause if not interactive
+    29.11.2026 Konrad Brunner       Only warn about unverified action group mail addresses when verification is pending
     TODO: rule not showing up in Service Health / Resource Health
 #>
 
@@ -76,6 +77,7 @@ Start-Transcript -Path "$($AlyaLogs)\scripts\azure\Create-AzureResourceHealthAle
 
 # Constants
 $ResourceGroupName = "$($AlyaNamingPrefix)resg$($AlyaResIdAuditing)"
+$UnverifiedMails = @()
 $ActionGroupNameGeneral = "Send resource alerts"
 $ActionGroupNameGeneralShort = "SndResrcAlrt"
 if ($ActionGroupNameGeneralShort.Length -gt 12) { throw "`$ActionGroupNameGeneralShort is too long. max 12 chars allowed." }
@@ -156,6 +158,9 @@ if (-Not $actionGroup) {
         -Enabled:$true
 }
 $actionGroup = Get-AzActionGroup -ResourceGroupName $ResourceGroupName -Name $ActionGroupNameGeneral
+
+# Collecting mail receivers with pending verification
+$UnverifiedMails += @($actionGroup.EmailReceivers | Where-Object { $null -ne $_ -and $_.Status -ne "Enabled" } | ForEach-Object { "$($ActionGroupNameGeneral): $($_.EmailAddress)" })
 
 # Checking ResourceHealth log alert general
 Write-Host "Checking ResourceHealth log alert $ResourceHealthLogAlertNameGeneral" -ForegroundColor $CommandInfo
@@ -280,10 +285,13 @@ $json | Set-Content -Path $tempFile.FullName -Encoding UTF8 -Force
 New-AzResourceGroupDeployment -Name ResourceHealthLogAlertNameGeneral -ResourceGroupName $ResourceGroupName -TemplateFile $tempFile.FullName
 Remove-Item -Path $tempFile.FullName -Force -ErrorAction SilentlyContinue
 
-Write-Warning "Please verify now mail addresses in action group $ActionGroupNameGeneral in the Azure Portal if not already done."
-if ($Interactive)
+if ($UnverifiedMails.Count -gt 0)
 {
-    pause
+    Write-Warning ("Please verify now the following mail addresses in action groups via the confirmation link in the mail: " + ($UnverifiedMails -join "; "))
+    if ($Interactive)
+    {
+        pause
+    }
 }
 
 # Stopping Transcript

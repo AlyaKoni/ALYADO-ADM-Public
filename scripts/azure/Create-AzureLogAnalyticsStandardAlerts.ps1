@@ -36,6 +36,9 @@
     06.02.2026 Konrad Brunner       Added powershell documentation
     19.10.2026 Konrad Brunner       Added Interactive parameter; no pause if not interactive
     24.11.2026 Konrad Brunner       Skip Backup Job Failed alert if JobOperation_s column is missing
+    29.11.2026 Konrad Brunner       Fixed Unexpected Shutdown query (EventID 6008/Kernel-Power 41 instead of NTFS 55); fixed and/or precedence in File System Corrupt query
+    29.11.2026 Konrad Brunner       Added Linux alerts: Low Disk Space, File System Errors (Syslog), Low Inodes
+    29.11.2026 Konrad Brunner       Only warn about unverified action group mail addresses when verification is pending
 
 #>
 
@@ -416,7 +419,7 @@ function Prepare-StandardAlerts ($AlertSubscriptionName, $AlertResourceGroupName
         -Threshold 0 `
         -FrequencyInMinutes 30 `
         -TimeWindowInMinutes 30 `
-        -Query "let _timeWindow = 30m; Event | where TimeGenerated >= ago(_timeWindow) | where EventLog == `"System`" and Source == `"DISK`" or Source == `"Ntfs`" and EventID == 55 | join kind=inner ( Heartbeat | summarize max(TimeGenerated) by Computer ) on Computer | project Computer, TimeGenerated, AlertType_s = `"NTFS - File System Corrupt`", Severity = 4, SeverityName_s = `"WARNING`", AffectedCI_s = Computer, AlertTitle_s = strcat(Computer, `": NTFS - File System Corrupt`"), AlertDetails_s = strcat(`"Event Description:\\r\\n`", RenderedDescription)"
+        -Query "let _timeWindow = 30m; Event | where TimeGenerated >= ago(_timeWindow) | where EventLog == `"System`" and (Source == `"DISK`" or Source == `"Ntfs`") and EventID == 55 | join kind=inner ( Heartbeat | summarize max(TimeGenerated) by Computer ) on Computer | project Computer, TimeGenerated, AlertType_s = `"NTFS - File System Corrupt`", Severity = 4, SeverityName_s = `"WARNING`", AffectedCI_s = Computer, AlertTitle_s = strcat(Computer, `": NTFS - File System Corrupt`"), AlertDetails_s = strcat(`"Event Description:\\r\\n`", RenderedDescription)"
 
     # Checking Unexpected Shutdown alert
     Create-Alert `
@@ -432,7 +435,55 @@ function Prepare-StandardAlerts ($AlertSubscriptionName, $AlertResourceGroupName
         -Threshold 0 `
         -FrequencyInMinutes 1440 `
         -TimeWindowInMinutes 1440 `
-        -Query "let _timeWindow = 24h; Event | where TimeGenerated >= ago(_timeWindow) | where EventLog == `"System`" and Source == `"DISK`" or Source == `"Ntfs`" and EventID == 55 | join kind=inner ( Heartbeat | summarize max(TimeGenerated) by Computer ) on Computer | project Computer, TimeGenerated, AlertType_s = `"NTFS - Unexpected Shutdown`", Severity = 4, SeverityName_s = `"WARNING`", AffectedCI_s = Computer, AlertTitle_s = strcat(Computer, `": NTFS - Unexpected Shutdown`"), AlertDetails_s = strcat(`"Event Description:\\r\\n`", RenderedDescription)"
+        -Query "let _timeWindow = 24h; Event | where TimeGenerated >= ago(_timeWindow) | where EventLog == `"System`" and ((Source == `"EventLog`" and EventID == 6008) or (Source == `"Microsoft-Windows-Kernel-Power`" and EventID == 41)) | join kind=inner ( Heartbeat | summarize max(TimeGenerated) by Computer ) on Computer | project Computer, TimeGenerated, AlertType_s = `"Unexpected Shutdown`", Severity = 4, SeverityName_s = `"WARNING`", AffectedCI_s = Computer, AlertTitle_s = strcat(Computer, `": Unexpected Shutdown`"), AlertDetails_s = strcat(`"Event Description:\\r\\n`", RenderedDescription)"
+
+    # Checking Linux Low Disk Space alert
+    Create-Alert `
+        -Subscription $sub `
+        -AlertText "Linux Low Disk Space" `
+        -AlertResourceGroupName $AlertResourceGroupName `
+        -LogAnaWrkspc $LogAnaWrkspc `
+        -ScheduledLogs ($LogAnaWrkspcLogVers.version -eq 2 -and $LogAnaWrkspcLogVers.scheduledQueryRulesEnabled -eq $true) `
+        -ActionGroupId $actionGroupId `
+        -Severity "2" `
+        -QueryType "Count" `
+        -ThresholdOperator "GreaterThan" `
+        -Threshold 0 `
+        -FrequencyInMinutes 30 `
+        -TimeWindowInMinutes 30 `
+        -Query "let _minValue = 10; let _timeWindow = 30m; Perf | where TimeGenerated >= ago(_timeWindow) | where CounterValue <= _minValue | where CounterName == `"% Free Space`" and ObjectName in (`"LogicalDisk`", `"Logical Disk`") | summarize mtgPerf=max(TimeGenerated), CounterValue=max(CounterValue) by Computer, InstanceName, CounterName, ObjectName | join kind=inner ( Heartbeat | where OSType == `"Linux`" | summarize max(TimeGenerated) by Computer) on Computer | project Computer, ObjectName, CounterName, InstanceName, TimeGenerated=mtgPerf, round(CounterValue), AlertType_s = `"Linux Low Disk Space`", Severity = 3, SeverityName_s = `"WARNING`", AffectedCI_s = strcat(Computer, `"/`", InstanceName), AlertTitle_s = strcat(Computer, `": Low Disk Space on `", InstanceName), AlertDetails_s = strcat(`"Computer: `", Computer, `"\r\nMount Point: `", InstanceName, `"\r\nPercent Free Space: `", round(CounterValue), `"%\r\nAlert Threshold: <= `", _minValue, `"%`")"
+
+    # Checking Linux File System Errors alert
+    Create-Alert `
+        -Subscription $sub `
+        -AlertText "Linux File System Errors" `
+        -AlertResourceGroupName $AlertResourceGroupName `
+        -LogAnaWrkspc $LogAnaWrkspc `
+        -ScheduledLogs ($LogAnaWrkspcLogVers.version -eq 2 -and $LogAnaWrkspcLogVers.scheduledQueryRulesEnabled -eq $true) `
+        -ActionGroupId $actionGroupId `
+        -Severity "2" `
+        -QueryType "Count" `
+        -ThresholdOperator "GreaterThan" `
+        -Threshold 0 `
+        -FrequencyInMinutes 30 `
+        -TimeWindowInMinutes 30 `
+        -Query "let _timeWindow = 30m; Syslog | where TimeGenerated >= ago(_timeWindow) | where Facility == `"kern`" and SeverityLevel in (`"err`", `"crit`", `"alert`", `"emerg`") | where SyslogMessage contains `"I/O error`" or SyslogMessage contains `"EXT4-fs error`" or SyslogMessage contains `"Buffer I/O error`" or SyslogMessage contains `"XFS internal error`" or SyslogMessage contains `"Remounting filesystem read-only`" | join kind=inner ( Heartbeat | where OSType == `"Linux`" | summarize max(TimeGenerated) by Computer ) on Computer | project Computer, TimeGenerated, AlertType_s = `"Linux File System Errors`", Severity = 4, SeverityName_s = `"WARNING`", AffectedCI_s = Computer, AlertTitle_s = strcat(Computer, `": Linux File System Errors`"), AlertDetails_s = strcat(`"Syslog Message:\r\n`", SyslogMessage)"
+
+    # Checking Linux Low Inodes alert
+    Create-Alert `
+        -Subscription $sub `
+        -AlertText "Linux Low Inodes" `
+        -AlertResourceGroupName $AlertResourceGroupName `
+        -LogAnaWrkspc $LogAnaWrkspc `
+        -ScheduledLogs ($LogAnaWrkspcLogVers.version -eq 2 -and $LogAnaWrkspcLogVers.scheduledQueryRulesEnabled -eq $true) `
+        -ActionGroupId $actionGroupId `
+        -Severity "2" `
+        -QueryType "Count" `
+        -ThresholdOperator "GreaterThan" `
+        -Threshold 0 `
+        -FrequencyInMinutes 30 `
+        -TimeWindowInMinutes 30 `
+        -Query "let _minValue = 10; let _timeWindow = 30m; Perf | where TimeGenerated >= ago(_timeWindow) | where CounterValue <= _minValue | where CounterName == `"% Free Inodes`" and ObjectName in (`"LogicalDisk`", `"Logical Disk`") | summarize mtgPerf=max(TimeGenerated), CounterValue=max(CounterValue) by Computer, InstanceName, CounterName, ObjectName | join kind=inner ( Heartbeat | where OSType == `"Linux`" | summarize max(TimeGenerated) by Computer) on Computer | project Computer, ObjectName, CounterName, InstanceName, TimeGenerated=mtgPerf, round(CounterValue), AlertType_s = `"Linux Low Inodes`", Severity = 3, SeverityName_s = `"WARNING`", AffectedCI_s = strcat(Computer, `"/`", InstanceName), AlertTitle_s = strcat(Computer, `": Low Free Inodes on `", InstanceName), AlertDetails_s = strcat(`"Computer: `", Computer, `"\r\nMount Point: `", InstanceName, `"\r\nPercent Free Inodes: `", round(CounterValue), `"%\r\nAlert Threshold: <= `", _minValue, `"%`")"
 
     # Checking Backup Failure alert (only if column JobOperation_s exists in AzureDiagnostics)
     $backupJobColumnExists = $false
@@ -529,10 +580,16 @@ Prepare-StandardAlerts `
     -ActionGroupResourceGroupName $ActionGroupResourceGroupName `
     -ActionGroupName $ActionGroupName
 
-Write-Warning "Please verify now mail addresses in action group $ActionGroupName in the Azure Portal if not already done."
-if ($Interactive)
+# Checking mail receiver verification status of the action group
+$actionGroup = Get-AzActionGroup -ResourceGroupName $ActionGroupResourceGroupName -Name $ActionGroupName
+$unverifiedMails = @($actionGroup.EmailReceivers | Where-Object { $null -ne $_ -and $_.Status -ne "Enabled" })
+if ($unverifiedMails.Count -gt 0)
 {
-    pause
+    Write-Warning ("Please verify now the following mail addresses in action group $($ActionGroupName) via the confirmation link in the mail: " + (($unverifiedMails | ForEach-Object { $_.EmailAddress }) -join ", "))
+    if ($Interactive)
+    {
+        pause
+    }
 }
 
 # Stopping Transcript

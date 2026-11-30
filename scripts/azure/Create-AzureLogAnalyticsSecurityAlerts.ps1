@@ -34,6 +34,7 @@
     14.03.2024 Konrad Brunner       Fixes, general rework, added new workspaces
     06.02.2026 Konrad Brunner       Added powershell documentation
     19.10.2026 Konrad Brunner       Added Interactive parameter; no pause if not interactive
+    29.11.2026 Konrad Brunner       Only warn about unverified action group mail addresses when verification is pending
 
 #>
 
@@ -416,10 +417,16 @@ Prepare-SecurityAlerts `
     -ActionGroupResourceGroupName $ActionGroupResourceGroupName `
     -ActionGroupName $ActionGroupName
 
-Write-Warning "Please verify now mail addresses in action group $ActionGroupName in the Azure Portal if not already done."
-if ($Interactive)
+# Checking mail receiver verification status of the action group
+$actionGroup = Get-AzActionGroup -ResourceGroupName $ActionGroupResourceGroupName -Name $ActionGroupName
+$unverifiedMails = @($actionGroup.EmailReceivers | Where-Object { $null -ne $_ -and $_.Status -ne "Enabled" })
+if ($unverifiedMails.Count -gt 0)
 {
-    pause
+    Write-Warning ("Please verify now the following mail addresses in action group $($ActionGroupName) via the confirmation link in the mail: " + (($unverifiedMails | ForEach-Object { $_.EmailAddress }) -join ", "))
+    if ($Interactive)
+    {
+        pause
+    }
 }
 
 # Stopping Transcript
