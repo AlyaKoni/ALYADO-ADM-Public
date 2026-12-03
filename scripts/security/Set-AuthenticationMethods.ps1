@@ -37,6 +37,7 @@
     30.10.2026 Konrad Brunner       Added isAttestationEnforced parameter
     31.10.2026 Konrad Brunner       Added secure passkey profile for fido2, profile targeting
     25.11.2026 Konrad Brunner       Auto-create key auth group when missing
+    01.12.2026 Konrad Brunner       Tolerant membership check in SystemCredentialPreferences: warning instead of terminating error when group members cannot be read or no members exist
 
 #>
 
@@ -770,15 +771,38 @@ if ($conditionalAccessEnabled)
         }
         if ($null -ne $exlMfaDefaultsGroup -and $null -ne $mfaDisabledGroup)
         {
-            $isMember = @(Get-MgBetaGroupMember -GroupId $exlMfaDefaultsGroup.Id -All) | Where-Object { $_.Id -eq $mfaDisabledGroup.Id }
-            if (-Not $isMember)
+            $exlMfaDefaultsGroupMembers = $null
+            try
             {
-                Write-Host "  Adding group '$($mfaDisabledGroup.DisplayName)' as member to group '$($exlMfaDefaultsGroup.DisplayName)'" -ForegroundColor $CommandInfo
-                $null = New-MgBetaGroupMember -GroupId $exlMfaDefaultsGroup.Id -DirectoryObjectId $mfaDisabledGroup.Id
+                $exlMfaDefaultsGroupMembers = @(Get-MgBetaGroupMember -GroupId $exlMfaDefaultsGroup.Id -All -ErrorAction Stop)
             }
-            else
+            catch
             {
-                Write-Host "  Group '$($mfaDisabledGroup.DisplayName)' is already a member of group '$($exlMfaDefaultsGroup.DisplayName)'" -ForegroundColor $CommandInfo
+                Write-Warning "  Could not read members of group '$($exlMfaDefaultsGroup.DisplayName)' ($($_.Exception.Message)). Continuing without membership check."
+            }
+            if ($null -ne $exlMfaDefaultsGroupMembers)
+            {
+                if (@($exlMfaDefaultsGroupMembers).Count -eq 0)
+                {
+                    Write-Warning "  Group '$($exlMfaDefaultsGroup.DisplayName)' has no members."
+                }
+                $isMember = @($exlMfaDefaultsGroupMembers | Where-Object { $_.Id -eq $mfaDisabledGroup.Id })
+                if (-Not $isMember)
+                {
+                    Write-Host "  Adding group '$($mfaDisabledGroup.DisplayName)' as member to group '$($exlMfaDefaultsGroup.DisplayName)'" -ForegroundColor $CommandInfo
+                    try
+                    {
+                        $null = New-MgBetaGroupMember -GroupId $exlMfaDefaultsGroup.Id -DirectoryObjectId $mfaDisabledGroup.Id -ErrorAction Stop
+                    }
+                    catch
+                    {
+                        Write-Warning "  Could not add group '$($mfaDisabledGroup.DisplayName)' as member to group '$($exlMfaDefaultsGroup.DisplayName)' ($($_.Exception.Message)). Continuing."
+                    }
+                }
+                else
+                {
+                    Write-Host "  Group '$($mfaDisabledGroup.DisplayName)' is already a member of group '$($exlMfaDefaultsGroup.DisplayName)'" -ForegroundColor $CommandInfo
+                }
             }
         }
         if ($null -eq $exlMfaDefaultsGroup)

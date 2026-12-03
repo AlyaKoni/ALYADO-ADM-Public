@@ -33,6 +33,7 @@
     26.11.2026 Konrad Brunner       Initial Version
     26.11.2026 Konrad Brunner       Custom filter (-Custom) for definitions/initiatives; export management-group custom policies
     26.11.2026 Konrad Brunner       Skip empty exports; directories only created when files are written
+    02.12.2026 Konrad Brunner       Assignments + custom definitions/initiatives via REST (full ARM properties incl. parameters); exemptions/builtin stay cmdlet
 
 #>
 
@@ -51,6 +52,14 @@ and initiatives can optionally be exported once tenant-wide. The export is read-
 it only writes local JSON files. Assignment and exemption queries at subscription scope also return
 management-group-scoped objects that apply to the subscription. Empty collections are not exported;
 directories are only created when at least one file is written.
+
+Assignments and custom definitions/initiatives (subscription and management-group scope) are fetched
+via the Azure REST API (Invoke-AzRestMethod, api-version 2024-05-01, atScope/atExactScope filters, paginated) so the
+export contains the full ARM object including properties.parameters (assignment parameter values and
+definition parameter schemas), notScopes, nonComplianceMessages, overrides and resourceSelectors. The
+Az.Resources cmdlets leave the assignment .Parameter property empty in current versions. Exemptions
+and built-in definitions/initiatives are still read via the Az cmdlets. The JSON shape for the
+REST-sourced files is the native ARM structure (nested properties.*), not the flattened cmdlet shape.
 
 .PARAMETER ExportGitFriendly
 $true: normalizes the exported JSON files for git (Make-JsonGitReady). $false (default): raw export.
@@ -153,6 +162,44 @@ function Save-PolicyJson
     $script:GitReadyFiles.Add($FilePath)
 }
 
+# REST query filters (OData, URL-encoded). The Policy RP accepts only a SINGLE filter
+# (no 'and' combinations): assignments use atScope(), definitions/initiatives use
+# atExactScope() plus a client-side policyType filter.
+$CustomPolicyFilter = [System.Uri]::EscapeDataString("atExactScope()")
+$AssignmentFilter = [System.Uri]::EscapeDataString("atScope()")
+$PolicyApiVersion = "2024-05-01"
+
+# Fetch a full Azure Policy REST collection (follows @odata.nextLink pagination).
+# Returns the native ARM objects (properties.parameters etc. included).
+function Get-PolicyRestCollection
+{
+    param([string]$Uri)
+    $items = [System.Collections.Generic.List[object]]::new()
+    $nextUri = $Uri
+    while (-Not [string]::IsNullOrEmpty($nextUri))
+    {
+        $response = Invoke-AzRestMethod -Method GET -Uri $nextUri
+        if ($response.StatusCode -ge 400)
+        {
+            throw "Policy REST request failed (HTTP $($response.StatusCode)): $($response.Content)"
+        }
+        $page = $response.Content | ConvertFrom-Json
+        if ($page.PSObject.Properties.Name -contains "value" -and $null -ne $page.value)
+        {
+            foreach ($item in @($page.value))
+            {
+                $items.Add($item)
+            }
+        }
+        $nextUri = $null
+        if ($page.PSObject.Properties.Name -contains "@odata.nextLink")
+        {
+            $nextUri = $page."@odata.nextLink"
+        }
+    }
+    return $items.ToArray()
+}
+
 # Exporting per subscription
 foreach ($subscriptionName in ($AlyaAllSubscriptions | Select-Object -Unique))
 {
@@ -168,20 +215,20 @@ foreach ($subscriptionName in ($AlyaAllSubscriptions | Select-Object -Unique))
 
     $subscriptionDir = Join-Path (ConvertTo-PlatformPath $PolicyRoot) (MakeFsCompatiblePath $subscriptionName)
 
-    # Custom policy definitions (subscription scope)
-    $definitions = @(Get-AzPolicyDefinition -Custom -SubscriptionId $subscriptionId)
+    # Custom policy definitions (subscription scope) — REST for full properties incl. parameters
+    $definitions = @(Get-PolicyRestCollection -Uri "https://management.azure.com$($subscriptionScope)/providers/Microsoft.Authorization/policyDefinitions?api-version=$($PolicyApiVersion)&`$filter=$($CustomPolicyFilter)" | Where-Object { $_.properties.policyType -eq "Custom" })
     Write-Host "  $($definitions.Count) custom policy definition(s)" -ForegroundColor $CommandInfo
     Save-PolicyJson -InputObject $definitions -FilePath (Join-Path $subscriptionDir "definitions.json")
 
-    # Custom initiatives (policy set definitions, subscription scope)
-    $initiatives = @(Get-AzPolicySetDefinition -Custom -SubscriptionId $subscriptionId)
+    # Custom initiatives (policy set definitions, subscription scope) — REST
+    $initiatives = @(Get-PolicyRestCollection -Uri "https://management.azure.com$($subscriptionScope)/providers/Microsoft.Authorization/policySetDefinitions?api-version=$($PolicyApiVersion)&`$filter=$($CustomPolicyFilter)" | Where-Object { $_.properties.policyType -eq "Custom" })
     Write-Host "  $($initiatives.Count) custom initiative(s)" -ForegroundColor $CommandInfo
     Save-PolicyJson -InputObject $initiatives -FilePath (Join-Path $subscriptionDir "initiatives.json")
 
-    # Policy assignments
+    # Policy assignments — REST (cmdlet leaves .Parameter empty)
     if ($IncludeAssignments)
     {
-        $assignments = @(Get-AzPolicyAssignment -Scope $subscriptionScope)
+        $assignments = @(Get-PolicyRestCollection -Uri "https://management.azure.com$($subscriptionScope)/providers/Microsoft.Authorization/policyAssignments?api-version=$($PolicyApiVersion)&`$filter=$($AssignmentFilter)")
         Write-Host "  $($assignments.Count) policy assignment(s)" -ForegroundColor $CommandInfo
         Save-PolicyJson -InputObject $assignments -FilePath (Join-Path $subscriptionDir "assignments.json")
     }
@@ -209,11 +256,12 @@ if ($IncludeManagementGroups)
         $managementGroupDir = Join-Path $ManagementGroupRoot (MakeFsCompatiblePath $managementGroupName)
         try
         {
-            $mgDefinitions = @(Get-AzPolicyDefinition -Custom -ManagementGroupId $managementGroupName -ErrorAction Stop)
+            $mgScope = "/providers/Microsoft.Management/managementGroups/$($managementGroupName)"
+            $mgDefinitions = @(Get-PolicyRestCollection -Uri "https://management.azure.com$($mgScope)/providers/Microsoft.Authorization/policyDefinitions?api-version=$($PolicyApiVersion)&`$filter=$($CustomPolicyFilter)" | Where-Object { $_.properties.policyType -eq "Custom" })
             Write-Host "  $($mgDefinitions.Count) custom policy definition(s)" -ForegroundColor $CommandInfo
             Save-PolicyJson -InputObject $mgDefinitions -FilePath (Join-Path $managementGroupDir "definitions.json")
 
-            $mgInitiatives = @(Get-AzPolicySetDefinition -Custom -ManagementGroupId $managementGroupName -ErrorAction Stop)
+            $mgInitiatives = @(Get-PolicyRestCollection -Uri "https://management.azure.com$($mgScope)/providers/Microsoft.Authorization/policySetDefinitions?api-version=$($PolicyApiVersion)&`$filter=$($CustomPolicyFilter)" | Where-Object { $_.properties.policyType -eq "Custom" })
             Write-Host "  $($mgInitiatives.Count) custom initiative(s)" -ForegroundColor $CommandInfo
             Save-PolicyJson -InputObject $mgInitiatives -FilePath (Join-Path $managementGroupDir "initiatives.json")
         }

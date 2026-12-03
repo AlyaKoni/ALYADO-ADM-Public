@@ -120,6 +120,7 @@ $modules = @(
 	"Az.Discovery",
 	"Az.Dns",
 	"Az.DnsResolver",
+	"Az.EdgeAction",
 	"Az.ElasticSan",
 	"Az.EventGrid",
 	"Az.EventHub",
@@ -142,6 +143,7 @@ $modules = @(
 	"Az.Maintenance",
 	"Az.ManagedServiceIdentity",
 	"Az.ManagedServices",
+	"Az.Marketplace",
 	"Az.MarketplaceOrdering",
 	"Az.Media",
 	"Az.Migrate",
@@ -183,6 +185,7 @@ $modules = @(
 	"Az.StorageSync",
 	"Az.StreamAnalytics",
 	"Az.Support",
+	"Az.Subscription",
 	"Az.Synapse",
 	"Az.TrafficManager",
 	"Az.Websites",
@@ -315,6 +318,7 @@ $modules = @(
 	"MSCommerce",
 	#"MSStore",
 	"PnP.PowerShell",
+	"PSScriptAnalyzer",
 	"PSWindowsUpdate",
 	"WindowsAutoPilotIntune"
 )
