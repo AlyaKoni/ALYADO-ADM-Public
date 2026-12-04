@@ -151,20 +151,6 @@ Write-Host "`n`n=====================================================" -Foregrou
 Write-Host "SharePoint | Configure-Microsoft365LearningPathways | O365" -ForegroundColor $CommandInfo
 Write-Host "=====================================================`n" -ForegroundColor $CommandInfo
 
-# Configuring browser
-if ($seleniumBrowser) {
-    $browser = $seleniumBrowser
-} else {
-	if (-Not $browser)
-	{
-		if ($Global:AlyaSeleniumBrowser) {
-			$browser = $Global:AlyaSeleniumBrowser
-		} else {
-			$browser = Get-SeleniumChromeBrowser
-		}
-	}
-}
-
 # Checking app catalog url
 Write-Host "Checking app catalog url" -ForegroundColor $CommandInfo
 $catalogSiteName = "$prefix-ADM-$catalogTitle"
@@ -558,10 +544,10 @@ Set-PnPHomePage -Connection $siteCon -RootFolderRelativeUrl "SitePages/CustomLea
 Write-Host "Launching custom configuration" -ForegroundColor $CommandInfo
 $adminPage = "$($AlyaSharePointUrl)/sites/$learningPathwaysSiteName/SitePages/CustomLearningAdmin.aspx"
 Write-Host "  $adminPage"
-if (-Not $browser) {
+if (-Not $seleniumBrowser) {
     Start-Process $adminPage
 } else {
-    $browser.Url =  $adminPage
+    $seleniumBrowser.Url =  $adminPage
 }
 
 return $adminPage

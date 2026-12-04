@@ -34,6 +34,7 @@
     16.08.2021 Konrad Brunner		Added provider registration
     06.02.2026 Konrad Brunner       Added powershell documentation
     19.10.2026 Konrad Brunner       Fixed token conversion on Linux (PtrToStringBSTR instead of PtrToStringAuto)
+    04.12.2026 Konrad Brunner       Made subscription diagnostic setting idempotent (reuse existing setting with same storage or workspace sink)
 
 #>
 
@@ -75,7 +76,6 @@ Start-Transcript -Path "$($AlyaLogs)\scripts\tenant\Set-AzureSubAuditLogging-$($
 $ResourceGroupName = "$($AlyaNamingPrefix)resg$($AlyaResIdAuditing)"
 $StorageAccountName = "$($AlyaNamingPrefix)strg$($AlyaResIdAuditStorage)"
 $LogAnaWrkspcName = "$($AlyaNamingPrefix)loga$($AlyaResIdLogAnalytics)"
-$DiagnosticRuleName = "Diag-Sub-$($AlyaSubscriptionName)"
 
 # Checking modules
 Write-Host "Checking modules" -ForegroundColor $CommandInfo
@@ -157,6 +157,10 @@ if (-Not $StrgAccount)
 # Checking storage lifecycle management 
 Write-Host "Checking storage lifecycle management" -ForegroundColor $CommandInfo
 & "$($AlyaScripts)\azure\Set-RetentionOnAllStorageAccounts.ps1" -processOnlyStorageAccountWithName $StorageAccountName
+if ((Get-AzContext).Subscription.Name -ne $AlyaSubscriptionName)
+{
+    $null = Select-AzSubscription -Subscription $AlyaSubscriptionName
+}
 
 # Checking log analytics workspace
 Write-Host "Checking log analytics workspace" -ForegroundColor $CommandInfo
@@ -174,10 +178,48 @@ if (-Not $LogAnaWrkspc)
 
 function Set-SubscriptionRule($subName)
 {
-    $DiagnosticRuleName = $subName + "-diag"
     $subscriptionId = (Get-AzSubscription -SubscriptionName $($subName)).Id
     $tokenSec = Get-AzAccessToken -ResourceUrl "https://management.azure.com/" -TenantId $AlyaTenantId -AsSecureString
     $tokenPlain = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR([System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($tokenSec.Token))
+    $headers = @{
+        "Authorization" = "Bearer $tokenPlain"
+        "Content-Type"  = "application/json"
+    }
+    Clear-Variable -Name "tokenPlain" -Force -ErrorAction Continue
+
+    # Idempotency: Azure forbids reusing the same data sink in different diagnostic
+    # settings for the same category on the same resource. Reuse an existing setting
+    # with the same storage or workspace sink (e.g. legacy "Diag-Sub-<sub>" or
+    # "subscriptionToLa") instead of creating a second one under a new name.
+    $listUri = "https://management.azure.com/subscriptions/{0}/providers/microsoft.insights/diagnosticSettings?api-version=2017-05-01-preview" -f $subscriptionId
+    $listResponse = Invoke-WebRequestIndep -Method Get -Uri $listUri -Headers $headers
+    if ($listResponse.StatusCode -ne 200) {
+        throw "An error occured getting diagnostic settings on subscription: $($listResponse | out-string)"
+    }
+    $existingSettings = @(($listResponse.Content | ConvertFrom-Json).value)
+    $matchingSettings = @()
+    foreach ($existingSetting in $existingSettings)
+    {
+        $storageMatch = ($null -ne $existingSetting.properties.storageAccountId -and $existingSetting.properties.storageAccountId -eq $StrgAccount.Id)
+        $workspaceMatch = ($null -ne $existingSetting.properties.workspaceId -and $existingSetting.properties.workspaceId -eq $LogAnaWrkspc.ResourceId)
+        if ($storageMatch -or $workspaceMatch)
+        {
+            $matchingSettings += $existingSetting
+        }
+    }
+    if ($matchingSettings.Count -gt 1)
+    {
+        throw "Multiple diagnostic settings on subscription $subName use the configured sinks ($(($matchingSettings | ForEach-Object { $_.name }) -join ', ')). Cannot upsert idempotently; please consolidate the settings manually."
+    }
+    if ($matchingSettings.Count -eq 1)
+    {
+        $DiagnosticRuleName = $matchingSettings[0].name
+    }
+    else
+    {
+        $DiagnosticRuleName = $subName + "-diag"
+    }
+    Write-Host "Using diagnostic setting $DiagnosticRuleName on subscription $subName" -ForegroundColor $CommandInfo
     $uri = "https://management.azure.com/subscriptions/{0}/providers/microsoft.insights/diagnosticSettings/{1}?api-version=2017-05-01-preview" -f $subscriptionId, $DiagnosticRuleName
     $body = @"
 {
@@ -223,11 +265,6 @@ function Set-SubscriptionRule($subName)
     }
 }
 "@
-    $headers = @{
-        "Authorization" = "Bearer $tokenPlain"
-        "Content-Type"  = "application/json"
-    }
-    Clear-Variable -Name "tokenPlain" -Force -ErrorAction Continue
     $response = Invoke-WebRequestIndep -Method Put -Uri $uri -Body $body -Headers $headers
 
     if ($response.StatusCode -ne 200) {

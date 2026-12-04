@@ -36,6 +36,7 @@
                                     handle crash). Output is only captured when it must
                                     be parsed (assessment id detection after a start,
                                     list polling while waiting for completion).
+    04.12.2026 Konrad Brunner       Removed Actual.env import; management env must be provided via env vars
 
 #>
 
@@ -334,28 +335,9 @@ function Install-PnPAssessmentTool(
     return $binaryPath
 }
 
-function Import-AlyaManagementEnvironment()
-{
-    $tempPath = $env:TEMP
-    if ([string]::IsNullOrWhiteSpace($tempPath))
-    {
-        $tempPath = [System.IO.Path]::GetTempPath()
-    }
-    $environmentFile = Join-Path -Path $tempPath -ChildPath "$AlyaTenantId-Actual.env"
-    if (Test-Path -Path $environmentFile)
-    {
-        $envVars = Get-Content -Path $environmentFile -Raw | ConvertFrom-Json -AsHashtable
-        foreach ($key in $envVars.Keys)
-        {
-            [Environment]::SetEnvironmentVariable($key, $envVars[$key], "Process")
-        }
-    }
-}
 
 function Assert-AlyaManagementAuthentication()
 {
-    Import-AlyaManagementEnvironment
-
     if ([string]::IsNullOrWhiteSpace($env:AlyaManagementApp))
     {
         throw "Env var AlyaManagementApp is not set."

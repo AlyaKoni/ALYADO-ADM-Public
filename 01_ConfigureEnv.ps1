@@ -103,6 +103,7 @@
                                     and lazy process start (Invoke-IsolatedProcess -login/-modules starts on demand);
                                     request mechanics extracted to Send-IsolatedProcessRequest; Stop skips logout
                                     for processes that never logged in
+    04.12.2026 Konrad Brunner       Removed Actual.env import and global temp certificate cleanup (parallel-process safe)
 
 #>
 
@@ -2605,8 +2606,6 @@ function LogoutAllFrom-Az()
     [Environment]::SetEnvironmentVariable("AlyaManagementApp", "", "Process")
     [Environment]::SetEnvironmentVariable("AlyaManagementCrt", "", "Process")
     [Environment]::SetEnvironmentVariable("AlyaManagementPwd", "", "Process")
-    Get-ChildItem -Path $env:TEMP -Filter "$AlyaTenantId-*.xpy" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-    Get-Item -Path "$($env:TEMP)\$AlyaTenantId-Actual.env" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 function Get-CustomersContext(
     [string] [Parameter(Mandatory = $false)] $SubscriptionName = $null,
@@ -2658,8 +2657,6 @@ function LogoutFrom-Az(
     [Environment]::SetEnvironmentVariable("AlyaManagementApp", "", "Process")
     [Environment]::SetEnvironmentVariable("AlyaManagementCrt", "", "Process")
     [Environment]::SetEnvironmentVariable("AlyaManagementPwd", "", "Process")
-    Get-ChildItem -Path $env:TEMP -Filter "$AlyaTenantId-*.xpy" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-    Get-Item -Path "$($env:TEMP)\$AlyaTenantId-Actual.env" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 function LoginTo-Az(
     [string] [Parameter(Mandatory = $false)] $SubscriptionName = $null,
@@ -2676,14 +2673,6 @@ function LoginTo-Az(
     try { Update-AzConfig -Scope Process -EnableDataCollection $false -Confirm:$false -ErrorAction SilentlyContinue | Out-Null } catch {}
     try { Update-AzConfig -Scope Process -DefaultSubscriptionForLogin $AlyaSubscriptionName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null } catch {}
 
-    if (Test-Path "$($env:TEMP)\$AlyaTenantId-Actual.env")
-    {
-        $envVars = Get-Content "$($env:TEMP)\$AlyaTenantId-Actual.env" | ConvertFrom-Json -AsHashtable
-        foreach ($key in $envVars.Keys)
-        {
-            [Environment]::SetEnvironmentVariable($key, $envVars[$key], "Process")
-        }
-    }
 
     if ($AlyaIsDevOpsPipeline)
     {
@@ -2871,8 +2860,6 @@ function LogoutAllFrom-MgGraph()
     [Environment]::SetEnvironmentVariable("AlyaManagementApp", "", "Process")
     [Environment]::SetEnvironmentVariable("AlyaManagementCrt", "", "Process")
     [Environment]::SetEnvironmentVariable("AlyaManagementPwd", "", "Process")
-    Get-ChildItem -Path $env:TEMP -Filter "$AlyaTenantId-*.xpy" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-    Get-Item -Path "$($env:TEMP)\$AlyaTenantId-Actual.env" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 function LoginTo-MgGraph(
     [string] [Parameter(Mandatory = $false)] $SubscriptionName = $null,
@@ -2885,14 +2872,6 @@ function LoginTo-MgGraph(
     [bool] [Parameter(Mandatory = $false)] $DeviceLogin = $false
 )
 {
-    if (Test-Path "$($env:TEMP)\$AlyaTenantId-Actual.env")
-    {
-        $envVars = Get-Content "$($env:TEMP)\$AlyaTenantId-Actual.env" | ConvertFrom-Json -AsHashtable
-        foreach ($key in $envVars.Keys)
-        {
-            [Environment]::SetEnvironmentVariable($key, $envVars[$key], "Process")
-        }
-    }
     
     if ($env:AlyaManagementCrt)
     {
@@ -3106,8 +3085,6 @@ function LogoutAllFrom-Entra()
     [Environment]::SetEnvironmentVariable("AlyaManagementApp", "", "Process")
     [Environment]::SetEnvironmentVariable("AlyaManagementCrt", "", "Process")
     [Environment]::SetEnvironmentVariable("AlyaManagementPwd", "", "Process")
-    Get-ChildItem -Path $env:TEMP -Filter "$AlyaTenantId-*.xpy" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-    Get-Item -Path "$($env:TEMP)\$AlyaTenantId-Actual.env" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 function LoginTo-Entra(
     [string] [Parameter(Mandatory = $false)] $SubscriptionName = $null,
@@ -3120,14 +3097,6 @@ function LoginTo-Entra(
     [bool] [Parameter(Mandatory = $false)] $DeviceLogin = $false
 )
 {
-    if (Test-Path "$($env:TEMP)\$AlyaTenantId-Actual.env")
-    {
-        $envVars = Get-Content "$($env:TEMP)\$AlyaTenantId-Actual.env" | ConvertFrom-Json -AsHashtable
-        foreach ($key in $envVars.Keys)
-        {
-            [Environment]::SetEnvironmentVariable($key, $envVars[$key], "Process")
-        }
-    }
     
     if ($env:AlyaManagementCrt)
     {
@@ -3456,14 +3425,6 @@ function LoginTo-Teams(
     [bool] [Parameter(Mandatory = $false)] $DeviceLogin = $false
 )
 {
-    if (Test-Path "$($env:TEMP)\$AlyaTenantId-Actual.env")
-    {
-        $envVars = Get-Content "$($env:TEMP)\$AlyaTenantId-Actual.env" | ConvertFrom-Json -AsHashtable
-        foreach ($key in $envVars.Keys)
-        {
-            [Environment]::SetEnvironmentVariable($key, $envVars[$key], "Process")
-        }
-    }
     
     if ($env:AlyaManagementCrt)
     {
@@ -3591,14 +3552,6 @@ function LoginTo-EXO(
     [bool] [Parameter(Mandatory = $false)] $DeviceLogin = $false
 )
 {
-    if (Test-Path "$($env:TEMP)\$AlyaTenantId-Actual.env")
-    {
-        $envVars = Get-Content "$($env:TEMP)\$AlyaTenantId-Actual.env" | ConvertFrom-Json -AsHashtable
-        foreach ($key in $envVars.Keys)
-        {
-            [Environment]::SetEnvironmentVariable($key, $envVars[$key], "Process")
-        }
-    }
     
     if ($env:AlyaManagementCrt)
     {
@@ -3701,14 +3654,6 @@ function LoginTo-IPPS(
     [SecureString] [Parameter(Mandatory = $false)] $ClientCertificatePassword = $null
 )
 {
-    if (Test-Path "$($env:TEMP)\$AlyaTenantId-Actual.env")
-    {
-        $envVars = Get-Content "$($env:TEMP)\$AlyaTenantId-Actual.env" | ConvertFrom-Json -AsHashtable
-        foreach ($key in $envVars.Keys)
-        {
-            [Environment]::SetEnvironmentVariable($key, $envVars[$key], "Process")
-        }
-    }
     
     if ($env:AlyaManagementCrt)
     {
@@ -3855,14 +3800,6 @@ function LoginTo-SPO(
 )
 {
     Import-Module Microsoft.Online.SharePoint.PowerShell -DisableNameChecking
-    if (Test-Path "$($env:TEMP)\$AlyaTenantId-Actual.env")
-    {
-        $envVars = Get-Content "$($env:TEMP)\$AlyaTenantId-Actual.env" | ConvertFrom-Json -AsHashtable
-        foreach ($key in $envVars.Keys)
-        {
-            [Environment]::SetEnvironmentVariable($key, $envVars[$key], "Process")
-        }
-    }
     
     if ($env:AlyaManagementCrt)
     {
@@ -3947,8 +3884,6 @@ function LogoutAllFrom-PnP()
     [Environment]::SetEnvironmentVariable("AlyaManagementApp", "", "Process")
     [Environment]::SetEnvironmentVariable("AlyaManagementCrt", "", "Process")
     [Environment]::SetEnvironmentVariable("AlyaManagementPwd", "", "Process")
-    Get-ChildItem -Path $env:TEMP -Filter "$AlyaTenantId-*.xpy" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-    Get-Item -Path "$($env:TEMP)\$AlyaTenantId-Actual.env" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
 function LogoutFrom-PnP(
@@ -4013,14 +3948,6 @@ function LoginTo-PnP(
     [bool] [Parameter(Mandatory = $false)] $DeviceLogin = $false
     )
 {
-    if (Test-Path "$($env:TEMP)\$AlyaTenantId-Actual.env")
-    {
-        $envVars = Get-Content "$($env:TEMP)\$AlyaTenantId-Actual.env" | ConvertFrom-Json -AsHashtable
-        foreach ($key in $envVars.Keys)
-        {
-            [Environment]::SetEnvironmentVariable($key, $envVars[$key], "Process")
-        }
-    }
     
     if ($env:AlyaManagementCrt)
     {
@@ -4355,8 +4282,6 @@ function Reset-AllAuthTokens
     [Environment]::SetEnvironmentVariable("AlyaManagementApp", "", "Process")
     [Environment]::SetEnvironmentVariable("AlyaManagementCrt", "", "Process")
     [Environment]::SetEnvironmentVariable("AlyaManagementPwd", "", "Process")
-    Get-ChildItem -Path $env:TEMP -Filter "$AlyaTenantId-*.xpy" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-    Get-Item -Path "$($env:TEMP)\$AlyaTenantId-Actual.env" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
 <# STRING FUNCTIONS #>
@@ -5278,6 +5203,64 @@ function Get-SeleniumChromeBrowser()
         $chromeDriverVersion = $null
     )
     $Global:AlyaSeleniumBrowser = $null
+    if ($AlyaIsPsUnix)
+    {
+        # Linux: System-Chrome + chromedriver aus dem Management-Repo (Tools). Kein Chrome-Portable-Download,
+        # kein Selenium.WebDriver.ChromeDriver-NuGet (win32-only) und kein win32-PATH-Prepend auf Linux.
+        # Die Major-Versionen von System-Chrome und chromedriver müssen übereinstimmen (Check beim Start).
+        if ($chromeDriverVersion)
+        {
+            Write-Warning "Get-SeleniumChromeBrowser: chromeDriverVersion-Pinning wird auf Linux ignoriert - der Driver kommt aus ALYADO-ADM-Management/Tools/chromedriver."
+        }
+        $chromeCommand = Get-Command "google-chrome-stable" -ErrorAction SilentlyContinue
+        if ($null -eq $chromeCommand) { $chromeCommand = Get-Command "google-chrome" -ErrorAction SilentlyContinue }
+        if ($null -eq $chromeCommand)
+        {
+            throw "Get-SeleniumChromeBrowser: kein System-Chrome gefunden (google-chrome-stable / google-chrome). Koni: Chrome auf dem Server installieren lassen (delegieren)."
+        }
+        $chromeBinary = $chromeCommand.Source
+        $managementToolsPath = ConvertTo-PlatformPath "$AlyaRoot/../ALYADO-ADM-Management/Tools"
+        if (-Not (Test-Path $managementToolsPath))
+        {
+            throw "Get-SeleniumChromeBrowser: Management-Repo-Tools nicht auflösbar ($managementToolsPath). Erwartet wird das Sibling-Repo ALYADO-ADM-Management neben der Basis-Repo. Koni: Repo-Layout prüfen und chromedriver bereitstellen (delegieren)."
+        }
+        $driverDirectory = (Get-Item $managementToolsPath).FullName
+        $driverPath = Join-Path $driverDirectory "chromedriver"
+        if (-Not (Test-Path $driverPath))
+        {
+            throw "Get-SeleniumChromeBrowser: chromedriver fehlt ($driverPath). Koni: Driver-Update delegieren (Major-Version passend zum System-Chrome)."
+        }
+        $chromeVersionOutput = (& $chromeBinary --version 2>&1 | ForEach-Object { "$_" }) -join "`n"
+        $chromeMajor = [regex]::Match($chromeVersionOutput, "(\d+)\.").Groups[1].Value
+        $driverVersionOutput = ""
+        try { $driverVersionOutput = (& $driverPath --version 2>&1 | ForEach-Object { "$_" }) -join "`n" } catch { $driverVersionOutput = $_.Exception.Message }
+        $driverMajor = [regex]::Match($driverVersionOutput, "(\d+)\.").Groups[1].Value
+        if ($driverMajor -eq "")
+        {
+            throw "Get-SeleniumChromeBrowser: chromedriver nicht ausführbar oder Versionsabfrage fehlgeschlagen ($driverPath): $driverVersionOutput. Koni: Driver prüfen/Update delegieren."
+        }
+        if ($chromeMajor -eq "" -or $chromeMajor -ne $driverMajor)
+        {
+            throw "Get-SeleniumChromeBrowser: Chrome/Driver Major-Versionen passen nicht zusammen - Chrome: '$chromeVersionOutput' ($chromeBinary), Driver: '$driverVersionOutput' ($driverPath). Koni: chromedriver-Update delegieren (Major $chromeMajor erforderlich)."
+        }
+        Install-PackageIfNotInstalled "Selenium.WebDriver" -exactVersion $seleniumVersion
+        if (Test-Path "$($AlyaTools)\Packages\Selenium.WebDriver\lib\netstandard2.1\Selenium.WebDriver.dll") {
+            Add-Type -Path "$($AlyaTools)\Packages\Selenium.WebDriver\lib\netstandard2.1\Selenium.WebDriver.dll"
+        } else {
+            Add-Type -Path "$($AlyaTools)\Packages\Selenium.WebDriver\lib\netstandard2.0\Selenium.WebDriver.dll"
+        }
+        $dService = [OpenQA.Selenium.Chrome.ChromeDriverService]::CreateDefaultService()
+        $dService.DriverServiceExecutableName = "chromedriver"
+        $dService.DriverServicePath = $driverDirectory
+        $dService.HideCommandPromptWindow = $HideCommandPrompt
+        $options = New-Object -TypeName OpenQA.Selenium.Chrome.ChromeOptions -Property $OptionSettings
+        if($PrivateBrowsing) {$options.AddArguments('InPrivate')}
+        if($Headless) {$options.AddArguments('headless')}
+        $options.BinaryLocation = $chromeBinary
+        $Global:AlyaSeleniumBrowser = New-Object OpenQA.Selenium.Chrome.ChromeDriver $dService, $options
+        $Global:AlyaSeleniumBrowser.Manage().window.position = '0,0'
+        return $Global:AlyaSeleniumBrowser
+    }
     Install-PackageIfNotInstalled "Selenium.WebDriver" -exactVersion $seleniumVersion
     Install-PackageIfNotInstalled "Selenium.WebDriver.ChromeDriver" -exactVersion $chromeDriverVersion
     if (-Not (Test-Path "$($AlyaTools)\GoogleChromePortable"))

@@ -97,6 +97,7 @@ $policyValue = "none"
 if ($AlyaSharingPolicy -eq "AdminOnly") { $policyValue = "adminsAndGuestInviters" }
 if ($AlyaSharingPolicy -eq "KnownAccountsOnly") { $policyValue = "adminsGuestInvitersAndAllMembers" }
 if ($AlyaSharingPolicy -eq "Everyone") { $policyValue = "everyone" }
+if ($AlyaSharingPolicy -eq "ByLink") { $policyValue = "everyone" }
 if ($authorizationPolicy.AllowInvitesFrom -ne $policyValue)
 {
     Write-Warning "AllowInvitesFrom was $($authorizationPolicy.AllowInvitesFrom). Setting it to $($policyValue)."

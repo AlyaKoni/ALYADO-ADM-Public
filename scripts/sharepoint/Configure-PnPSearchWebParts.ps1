@@ -113,20 +113,6 @@ Write-Host "`n`n=====================================================" -Foregrou
 Write-Host "SharePoint | Configure-PnPSearchWebParts | O365" -ForegroundColor $CommandInfo
 Write-Host "=====================================================`n" -ForegroundColor $CommandInfo
 
-# Configuring browser
-if ($seleniumBrowser) {
-    $browser = $seleniumBrowser
-} else {
-	if (-Not $browser)
-	{
-		if ($Global:AlyaSeleniumBrowser) {
-			$browser = $Global:AlyaSeleniumBrowser
-		} else {
-			$browser = Get-SeleniumChromeBrowser
-		}
-	}
-}
-
 # Checking app catalog url
 Write-Host "Checking app catalog url" -ForegroundColor $CommandInfo
 $prefix = "$($AlyaCompanyNameShortM365.ToUpper())SP"
@@ -248,10 +234,10 @@ catch {
     Write-Warning "Please approve access requests"
     $approveUrl = "$multiGeoAdminUrl/_layouts/15/online/AdminHome.aspx#/webApiPermissionManagement"
     Write-Host $approveUrl -ForegroundColor $CommandSuccess
-    if (-Not $browser) {
+    if (-Not $seleniumBrowser) {
         Start-Process $approveUrl
     } else {
-        $browser.Url =  $approveUrl
+        $seleniumBrowser.Url =  $approveUrl
     }
 }
 
