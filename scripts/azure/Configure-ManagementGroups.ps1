@@ -36,6 +36,9 @@
     24.11.2026 Konrad Brunner       Skip Test subscription when AlyaSubscriptionNameTest equals AlyaSubscriptionName
     24.11.2026 Konrad Brunner       Name resolution via Get-by-name (flat list has empty ParentId); owner exact-scope filter
     24.11.2026 Konrad Brunner       Hierarchy settings: compare bare group id (API format), read-back retry
+    07.12.2026 Konrad Brunner       Temporary elevated access + Hierarchy Settings Administrator for hierarchy settings
+    07.12.2026 Konrad Brunner       Help text corrected: DryRun defaults to false (executes sharp)
+    07.12.2026 Konrad Brunner       Route Test subscription to Test group when it differs from prod subscription
 
 #>
 
@@ -46,11 +49,12 @@ Configures Prod and Test management groups, assigns an owner, moves subscription
 .DESCRIPTION
 The Configure-ManagementGroups.ps1 script creates the management groups Prod and Test below the
 Tenant Root Group, assigns the given user (UPN) as Owner on both groups (no role assignment at the
-root scope), moves the configured subscriptions under Prod and sets the tenant hierarchy settings:
+root scope), moves the configured subscriptions under Prod (the Test subscription under Test when
+it differs from the prod subscription) and sets the tenant hierarchy settings:
 Prod becomes the default management group for new subscriptions and requireAuthorizationForGroupCreation
 is enabled. When the group id parameters are not explicitly passed, existing groups are resolved by
 display name directly under the Tenant Root Group and reused instead of creating new GUID groups.
-The script is idempotent and defaults to DryRun mode ($true); use -DryRun $false to execute.
+The script is idempotent and runs sharp by default (DryRun = $false); use -DryRun $true for a read-only preview.
 
 .PARAMETER ownerUpn
 User principal name of the user to become Owner of the Prod and Test management groups.
@@ -75,15 +79,15 @@ Display name of the test management group. Default "Test".
 $true (default): also create the Test management group and assign the owner. $false: only Prod.
 
 .PARAMETER subscriptions
-Optional list of subscription names or IDs to move under Prod. Overrides the default
+Optional list of subscription names or IDs to move under their target group (Prod/Test). Overrides the default
 $AlyaAllSubscriptions from data/ConfigureEnv.ps1. Pass as a single comma-separated token in
 pwsh -File mode. An explicitly empty list moves no subscriptions. In the default list, the Test
 subscription is skipped when $AlyaSubscriptionNameTest equals $AlyaSubscriptionName (single-
 subscription tenant) - it gets no separate group assignment.
 
 .PARAMETER DryRun
-$true (default): only read-only operations, all changes are logged as "would" actions.
-$false: the operations are executed for real.
+$false (default): the operations are executed for real (sharp).
+$true: only read-only operations, all changes are logged as "would" actions.
 
 .PARAMETER PassThru
 $true: return a report object. $false (default): no output.
@@ -280,7 +284,7 @@ foreach ($group in $groupsToProcess) {
     })
 }
 
-# Move subscriptions under Prod
+# Move subscriptions under their target group (Prod, or Test for the Test subscription)
 if ($PSBoundParameters.ContainsKey("subscriptions")) {
     $targetSubscriptionNames = @($subscriptions)
 }
@@ -296,7 +300,7 @@ else {
         $targetSubscriptionNames = $dedupNames
     }
 }
-Write-Host "`nSubscriptions to move under $($prodGroupId): $($targetSubscriptionNames -join ', ')" -ForegroundColor $CommandInfo
+Write-Host "`nSubscriptions to move (Prod=$($prodGroupId), Test=$($testGroupId)): $($targetSubscriptionNames -join ', ')" -ForegroundColor $CommandInfo
 
 if ($targetSubscriptionNames.Count -gt 0) {
     $allSubscriptions = @(Get-AzSubscription)
@@ -305,29 +309,38 @@ if ($targetSubscriptionNames.Count -gt 0) {
         if ($null -eq $subscription) { throw "Subscription '$($subscriptionName)' not found in tenant" }
         $subscriptionId = $subscription.Id
 
-        $alreadyUnderProd = $false
-        $existingSub = Get-AzManagementGroupSubscription -GroupName $prodGroupId -SubscriptionId $subscriptionId -ErrorAction SilentlyContinue
-        if ($null -ne $existingSub) { $alreadyUnderProd = $true }
+        # Route the Test subscription to the Test group when it differs from the prod subscription
+        # and the Test group is part of this configuration; everything else goes to Prod.
+        $targetGroupId = $prodGroupId
+        $isTestSubscription = ($AlyaSubscriptionNameTest -ne $AlyaSubscriptionName) -and ($subscription.Name -eq $AlyaSubscriptionNameTest -or $subscription.Id -eq $AlyaSubscriptionNameTest)
+        if ($isTestSubscription -and $createTestGroup) {
+            $targetGroupId = $testGroupId
+        }
+
+        $alreadyUnderTarget = $false
+        $existingSub = Get-AzManagementGroupSubscription -GroupName $targetGroupId -SubscriptionId $subscriptionId -ErrorAction SilentlyContinue
+        if ($null -ne $existingSub) { $alreadyUnderTarget = $true }
 
         $subStatus = ""
-        if ($alreadyUnderProd) {
-            $subStatus = "AlreadyUnderProd"
-            Write-Host "  Subscription $($subscription.Name) already under $($prodGroupId)" -ForegroundColor $CommandInfo
+        if ($alreadyUnderTarget) {
+            if ($targetGroupId -eq $prodGroupId) { $subStatus = "AlreadyUnderProd" } else { $subStatus = "AlreadyUnderTest" }
+            Write-Host "  Subscription $($subscription.Name) already under $($targetGroupId)" -ForegroundColor $CommandInfo
         }
         else {
             if ($DryRun) {
                 $subStatus = "WouldMove"
-                Write-Host "  [DryRun] would move subscription $($subscription.Name) under $($prodGroupId)" -ForegroundColor $CommandInfo
+                Write-Host "  [DryRun] would move subscription $($subscription.Name) under $($targetGroupId)" -ForegroundColor $CommandInfo
             }
             else {
-                $null = New-AzManagementGroupSubscription -GroupName $prodGroupId -SubscriptionId ([Guid]$subscriptionId)
+                $null = New-AzManagementGroupSubscription -GroupName $targetGroupId -SubscriptionId ([Guid]$subscriptionId)
                 $subStatus = "Moved"
-                Write-Host "  Moved subscription $($subscription.Name) under $($prodGroupId)" -ForegroundColor $CommandInfo
+                Write-Host "  Moved subscription $($subscription.Name) under $($targetGroupId)" -ForegroundColor $CommandInfo
             }
         }
         $subscriptionReports.Add([PSCustomObject]@{
             Name = $subscription.Name
             Id = $subscriptionId
+            TargetGroup = $targetGroupId
             Status = $subStatus
         })
     }
@@ -341,60 +354,132 @@ Write-Host "`nConfiguring hierarchy settings at root" -ForegroundColor $MenuColo
 $desiredDefaultManagementGroup = "/providers/Microsoft.Management/managementGroups/$($prodGroupId)"
 $hierarchySettingsPath = "/providers/Microsoft.Management/managementGroups/$($AlyaTenantId)/settings/default?api-version=2020-05-01"
 
-$currentDefault = $null
-$currentRequireAuth = $false
-$settingsResponse = Invoke-AzRestMethod -Method GET -Path $hierarchySettingsPath
-if ($settingsResponse.StatusCode -eq 200) {
-    $currentSettings = $settingsResponse.Content | ConvertFrom-Json
-    $currentDefault = $currentSettings.properties.defaultManagementGroup
-    $currentRequireAuth = $currentSettings.properties.requireAuthorizationForGroupCreation
-}
-elseif ($settingsResponse.StatusCode -eq 404) {
-    Write-Host "  Hierarchy settings not present yet - will be created" -ForegroundColor $CommandInfo
-}
-else {
-    throw "Reading hierarchy settings failed (HTTP $($settingsResponse.StatusCode)): $($settingsResponse.Content)"
-}
-Write-Host "  Current: defaultManagementGroup=$($currentDefault), requireAuthorizationForGroupCreation=$($currentRequireAuth)" -ForegroundColor $CommandInfo
-
-# The API returns defaultManagementGroup as a bare group id, not a full resource id -
-# compare on the last path segment.
-$defaultMatches = (([string]$currentDefault).Split("/")[-1] -eq $prodGroupId)
-$authMatches = ($currentRequireAuth -eq $true)
-$hierarchyStatus = ""
-if ($defaultMatches -and $authMatches) {
-    $hierarchyStatus = "AlreadyConfigured"
-    Write-Host "  Hierarchy settings already configured" -ForegroundColor $CommandInfo
-}
-else {
-    if ($DryRun) {
-        $hierarchyStatus = "WouldUpdate"
-        Write-Host "  [DryRun] would set defaultManagementGroup=$($desiredDefaultManagementGroup), requireAuthorizationForGroupCreation=True" -ForegroundColor $CommandInfo
-    }
-    else {
-        $payload = @{ properties = @{ defaultManagementGroup = $desiredDefaultManagementGroup; requireAuthorizationForGroupCreation = $true } } | ConvertTo-Json -Depth 5
-        $updateResponse = Invoke-AzRestMethod -Method PUT -Path $hierarchySettingsPath -Payload $payload
-        if ($updateResponse.StatusCode -ne 200 -and $updateResponse.StatusCode -ne 201) { throw "Updating hierarchy settings failed (HTTP $($updateResponse.StatusCode)): $($updateResponse.Content)" }
-        $hierarchyStatus = "Updated"
-        Write-Host "  Updated hierarchy settings" -ForegroundColor $CommandInfo
-        # Verify (read-after-write can be stale; the API returns the bare group id, so
-        # compare on the last path segment). Retry a few times before failing.
-        $verified = $false
-        for ($attempt = 1; $attempt -le 5; $attempt++) {
-            $verifyResponse = Invoke-AzRestMethod -Method GET -Path $hierarchySettingsPath
-            $verifySettings = $verifyResponse.Content | ConvertFrom-Json
-            $verifyDefaultId = ([string]$verifySettings.properties.defaultManagementGroup).Split("/")[-1]
-            if ($verifyDefaultId -eq $prodGroupId -and $verifySettings.properties.requireAuthorizationForGroupCreation -eq $true) {
-                $verified = $true
-                break
+# Temporary elevated access state for the hierarchy settings operation (cleaned up in finally).
+$hierarchyUser = $null
+$hierarchyElevated = $false
+$hierarchySettingsRoleAssigned = $false
+$rootManagementGroupScope = "/providers/Microsoft.Management/managementGroups/$($AlyaTenantId)"
+try {
+    # Elevated access for hierarchy settings (root scope).
+    # Configuring hierarchy settings requires Microsoft.Management/managementgroups/settings/write on the
+    # root management group, granted only by the built-in role "Hierarchy Settings Administrator".
+    # User Access Administrator (elevated access) alone is NOT sufficient, but it enables assigning that
+    # role temporarily. Both temporary assignments are removed in the finally block below - no permanent
+    # root scope assignment remains (MT.1056/ALY-AZ-001 stays green). DryRun performs no elevation.
+    if (-not $DryRun) {
+        if ($Context.Account.Type -ne "ServicePrincipal") {
+            $hierarchyUser = Get-AzADUser -UserPrincipalName $Context.Account.Id -ErrorAction SilentlyContinue
+            if ($null -eq $hierarchyUser) { throw "User '$($Context.Account.Id)' not found - cannot elevate access for hierarchy settings" }
+            # Checking tenant setting "Access management for Azure resources" (User Access Administrator at root scope)
+            $rootRoleAssignment = @(Get-AzRoleAssignment -Scope "/" -RoleDefinitionName "User Access Administrator" -ObjectId $hierarchyUser.Id -ErrorAction SilentlyContinue | Where-Object { $_.Scope -eq "/" })
+            if ($rootRoleAssignment.Count -eq 0) {
+                Write-Host "  Enabling access management for Azure resources" -ForegroundColor $CommandInfo
+                $elevateResponse = Invoke-AzRestMethod -Method POST -Path "/providers/Microsoft.Authorization/elevateAccess?api-version=2016-07-01"
+                if ($elevateResponse.StatusCode -lt 200 -or $elevateResponse.StatusCode -ge 300) {
+                    throw "Enabling 'Access management for Azure resources' failed (HTTP $($elevateResponse.StatusCode)): $($elevateResponse.Content). Requires Global Administrator (PIM activation may be pending)."
+                }
             }
-            if ($attempt -lt 5) {
-                Write-Host "  INFO: hierarchy settings read-back not yet consistent (attempt $($attempt)/5) - waiting 3s" -ForegroundColor $CommandInfo
-                Start-Sleep -Seconds 3
+            $hierarchyElevated = $true
+            # Temporarily assign "Hierarchy Settings Administrator" on the root management group
+            $settingsRoleAssignment = @(Get-AzRoleAssignment -Scope $rootManagementGroupScope -RoleDefinitionName "Hierarchy Settings Administrator" -ObjectId $hierarchyUser.Id -ErrorAction SilentlyContinue | Where-Object { $_.Scope -eq $rootManagementGroupScope })
+            if ($settingsRoleAssignment.Count -eq 0) {
+                Write-Host "  Assigning temporary 'Hierarchy Settings Administrator' on root management group" -ForegroundColor $CommandInfo
+                $null = New-AzRoleAssignment -ObjectId $hierarchyUser.Id -RoleDefinitionName "Hierarchy Settings Administrator" -Scope $rootManagementGroupScope -ErrorAction Stop
+                $hierarchySettingsRoleAssigned = $true
             }
         }
-        if (-not $verified) { throw "Hierarchy settings verification failed after 5 attempts (defaultManagementGroup=$($verifySettings.properties.defaultManagementGroup), requireAuthorizationForGroupCreation=$($verifySettings.properties.requireAuthorizationForGroupCreation))" }
-        Write-Host "  Verified hierarchy settings" -ForegroundColor $CommandInfo
+        else {
+            Write-Warning "App login (Service Principal): cannot elevate 'Access management for Azure resources'. Hierarchy settings are attempted with the existing permissions of the service principal."
+        }
+    }
+
+    $currentDefault = $null
+    $currentRequireAuth = $false
+    $settingsResponse = Invoke-AzRestMethod -Method GET -Path $hierarchySettingsPath
+    if ($settingsResponse.StatusCode -eq 200) {
+        $currentSettings = $settingsResponse.Content | ConvertFrom-Json
+        $currentDefault = $currentSettings.properties.defaultManagementGroup
+        $currentRequireAuth = $currentSettings.properties.requireAuthorizationForGroupCreation
+    }
+    elseif ($settingsResponse.StatusCode -eq 404) {
+        Write-Host "  Hierarchy settings not present yet - will be created" -ForegroundColor $CommandInfo
+    }
+    else {
+        throw "Reading hierarchy settings failed (HTTP $($settingsResponse.StatusCode)): $($settingsResponse.Content)"
+    }
+    Write-Host "  Current: defaultManagementGroup=$($currentDefault), requireAuthorizationForGroupCreation=$($currentRequireAuth)" -ForegroundColor $CommandInfo
+
+    # The API returns defaultManagementGroup as a bare group id, not a full resource id -
+    # compare on the last path segment.
+    $defaultMatches = (([string]$currentDefault).Split("/")[-1] -eq $prodGroupId)
+    $authMatches = ($currentRequireAuth -eq $true)
+    $hierarchyStatus = ""
+    if ($defaultMatches -and $authMatches) {
+        $hierarchyStatus = "AlreadyConfigured"
+        Write-Host "  Hierarchy settings already configured" -ForegroundColor $CommandInfo
+    }
+    else {
+        if ($DryRun) {
+            $hierarchyStatus = "WouldUpdate"
+            Write-Host "  [DryRun] would set defaultManagementGroup=$($desiredDefaultManagementGroup), requireAuthorizationForGroupCreation=True" -ForegroundColor $CommandInfo
+        }
+        else {
+            $payload = @{ properties = @{ defaultManagementGroup = $desiredDefaultManagementGroup; requireAuthorizationForGroupCreation = $true } } | ConvertTo-Json -Depth 5
+            $updateResponse = Invoke-AzRestMethod -Method PUT -Path $hierarchySettingsPath -Payload $payload
+            if ($updateResponse.StatusCode -ne 200 -and $updateResponse.StatusCode -ne 201) { throw "Updating hierarchy settings failed (HTTP $($updateResponse.StatusCode)): $($updateResponse.Content)" }
+            $hierarchyStatus = "Updated"
+            Write-Host "  Updated hierarchy settings" -ForegroundColor $CommandInfo
+            # Verify (read-after-write can be stale; the API returns the bare group id, so
+            # compare on the last path segment). Retry a few times before failing.
+            $verified = $false
+            for ($attempt = 1; $attempt -le 5; $attempt++) {
+                $verifyResponse = Invoke-AzRestMethod -Method GET -Path $hierarchySettingsPath
+                $verifySettings = $verifyResponse.Content | ConvertFrom-Json
+                $verifyDefaultId = ([string]$verifySettings.properties.defaultManagementGroup).Split("/")[-1]
+                if ($verifyDefaultId -eq $prodGroupId -and $verifySettings.properties.requireAuthorizationForGroupCreation -eq $true) {
+                    $verified = $true
+                    break
+                }
+                if ($attempt -lt 5) {
+                    Write-Host "  INFO: hierarchy settings read-back not yet consistent (attempt $($attempt)/5) - waiting 3s" -ForegroundColor $CommandInfo
+                    Start-Sleep -Seconds 3
+                }
+            }
+            if (-not $verified) { throw "Hierarchy settings verification failed after 5 attempts (defaultManagementGroup=$($verifySettings.properties.defaultManagementGroup), requireAuthorizationForGroupCreation=$($verifySettings.properties.requireAuthorizationForGroupCreation))" }
+            Write-Host "  Verified hierarchy settings" -ForegroundColor $CommandInfo
+        }
+    }
+} finally {
+    # Remove the temporary "Hierarchy Settings Administrator" assignment (only if this run created it).
+    # Done before de-elevating, while authorization write is still available.
+    if ($hierarchySettingsRoleAssigned) {
+        Write-Host "  Removing temporary 'Hierarchy Settings Administrator' from root management group" -ForegroundColor $CommandInfo
+        $settingsRoleRetries = 0
+        $settingsRoleAssignment = @(Get-AzRoleAssignment -Scope $rootManagementGroupScope -RoleDefinitionName "Hierarchy Settings Administrator" -ObjectId $hierarchyUser.Id -ErrorAction SilentlyContinue | Where-Object { $_.Scope -eq $rootManagementGroupScope })
+        while ($settingsRoleAssignment.Count -gt 0 -and $settingsRoleRetries -le 6) {
+            $null = Remove-AzRoleAssignment -ObjectId $hierarchyUser.Id -RoleDefinitionName "Hierarchy Settings Administrator" -Scope $rootManagementGroupScope -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 10
+            $settingsRoleAssignment = @(Get-AzRoleAssignment -Scope $rootManagementGroupScope -RoleDefinitionName "Hierarchy Settings Administrator" -ObjectId $hierarchyUser.Id -ErrorAction SilentlyContinue | Where-Object { $_.Scope -eq $rootManagementGroupScope })
+            $settingsRoleRetries++
+        }
+        if ($settingsRoleAssignment.Count -gt 0) {
+            Write-Warning "Was not able to remove temporary 'Hierarchy Settings Administrator' for user $($hierarchyUser.Id) from root management group"
+        }
+    }
+    # Always reset "Access management for Azure resources" to No (regardless of the prior state).
+    if ($hierarchyElevated) {
+        Write-Host "  Disabling access management for Azure resources" -ForegroundColor $CommandInfo
+        $rootRoleRetries = 0
+        $rootRoleAssignment = @(Get-AzRoleAssignment -Scope "/" -RoleDefinitionName "User Access Administrator" -ObjectId $hierarchyUser.Id -ErrorAction SilentlyContinue | Where-Object { $_.Scope -eq "/" })
+        while ($rootRoleAssignment.Count -gt 0 -and $rootRoleRetries -le 6) {
+            $null = Remove-AzRoleAssignment -Scope "/" -RoleDefinitionName "User Access Administrator" -ObjectId $hierarchyUser.Id -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 10
+            $rootRoleAssignment = @(Get-AzRoleAssignment -Scope "/" -RoleDefinitionName "User Access Administrator" -ObjectId $hierarchyUser.Id -ErrorAction SilentlyContinue | Where-Object { $_.Scope -eq "/" })
+            $rootRoleRetries++
+        }
+        if ($rootRoleAssignment.Count -gt 0) {
+            Write-Warning "Was not able to disable 'Access management for Azure resources' for user $($hierarchyUser.Id)"
+        }
     }
 }
 

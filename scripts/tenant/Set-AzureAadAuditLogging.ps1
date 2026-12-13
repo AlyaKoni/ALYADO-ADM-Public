@@ -157,6 +157,11 @@ if (-Not $StrgAccount)
 # Checking storage lifecycle management 
 Write-Host "Checking storage lifecycle management" -ForegroundColor $CommandInfo
 & "$($AlyaScripts)\azure\Set-RetentionOnAllStorageAccounts.ps1" -processOnlyStorageAccountWithName $StorageAccountName
+if ((Get-AzContext).Subscription.Name -ne $AlyaSubscriptionName)
+{
+    $null = Select-AzSubscription -Subscription $AlyaSubscriptionName
+}
+
 
 # Checking log analytics workspace
 Write-Host "Checking log analytics workspace" -ForegroundColor $CommandInfo

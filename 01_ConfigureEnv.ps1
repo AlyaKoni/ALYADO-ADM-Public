@@ -104,6 +104,7 @@
                                     request mechanics extracted to Send-IsolatedProcessRequest; Stop skips logout
                                     for processes that never logged in
     04.12.2026 Konrad Brunner       Removed Actual.env import and global temp certificate cleanup (parallel-process safe)
+    07.12.2026 Konrad Brunner       LoginTo-MgGraph: tenant safeguard like LoginTo-Az - disconnect foreign-tenant context, functional tenant probe (Test-MgGraphContextForTenant), reconnect on mismatch
 
 #>
 
@@ -2861,6 +2862,30 @@ function LogoutAllFrom-MgGraph()
     [Environment]::SetEnvironmentVariable("AlyaManagementCrt", "", "Process")
     [Environment]::SetEnvironmentVariable("AlyaManagementPwd", "", "Process")
 }
+function Test-MgGraphContextForTenant(
+    [string] [Parameter(Mandatory = $true)] $ExpectedTenantId
+)
+{
+    # Mirrors the LoginTo-Az functional context check: confirms the current Graph context
+    # really serves the expected tenant and is not a stale login of another tenant.
+    $ctx = Get-MgContext -ErrorAction SilentlyContinue
+    if ($null -eq $ctx) { return $false }
+    if ($ctx.TenantId -ne $ExpectedTenantId) { return $false }
+    # Functional probe with the current token. Invoke-MgGraphRequest is part of
+    # Microsoft.Graph.Authentication (always loaded). Organization read is covered by
+    # Directory.Read.All / Organization.Read.All. If the probe is not possible with the
+    # current scopes, fall back to the context tenant id (tolerant, no false failures).
+    try
+    {
+        $orgResponse = Invoke-MgGraphRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/organization" -ErrorAction Stop
+        $orgs = @($orgResponse.value)
+        return (@($orgs | Where-Object { $_.id -eq $ExpectedTenantId }).Count -gt 0)
+    }
+    catch
+    {
+        return $true
+    }
+}
 function LoginTo-MgGraph(
     [string] [Parameter(Mandatory = $false)] $SubscriptionName = $null,
     [string] [Parameter(Mandatory = $false)] $SubscriptionId = $null,
@@ -2971,22 +2996,8 @@ function LoginTo-MgGraph(
     }
     else 
     {
-        $mgContext = Get-MgContext | Where-Object { $_.TenantId -eq $AlyaTenantId } -ErrorAction SilentlyContinue
-        if ($mgContext)
-        {
-            Write-Host "  checking existing graph context"
-            foreach($Scope in $Scopes)
-            {
-                if ($mgContext.Scopes -notcontains $Scope)
-                {
-                    $mgContext = $null
-                    break
-                }
-            }
-        }
-
-        if (-Not $mgContext)
-        {
+        # Connect action (app/cert or interactive), reused for initial login and reconnects.
+        $connectGraph = {
             if (-Not [string]::IsNullOrEmpty($ClientId)) {
                 if (-Not [string]::IsNullOrEmpty($ClientCertificateThumbprint)) {
                     Connect-MGGraph -Environment $AlyaGraphEnvironment -ClientId $ClientId -CertificateThumbprint $ClientCertificateThumbprint -TenantId $AlyaTenantId -NoWelcome
@@ -3016,42 +3027,47 @@ function LoginTo-MgGraph(
                 }
                 Connect-MGGraph @mgConnectParams
             }
+        }
 
+        # Ensure no existing login of another tenant is reused (mirrors LoginTo-Az).
+        $mgContext = Get-MgContext -ErrorAction SilentlyContinue
+        if ($mgContext -and $mgContext.TenantId -ne $AlyaTenantId)
+        {
+            Write-Host "  existing graph context belongs to tenant $($mgContext.TenantId) - disconnecting to avoid cross-tenant reuse" -ForegroundColor $CommandInfo
+            Disconnect-MgGraph -ErrorAction SilentlyContinue | Out-Null
+            $Global:AlyaMgContext = $null
+            $mgContext = $null
+        }
+        if ($mgContext)
+        {
+            Write-Host "  checking existing graph context"
+            foreach($Scope in $Scopes)
+            {
+                if ($mgContext.Scopes -notcontains $Scope)
+                {
+                    $mgContext = $null
+                    break
+                }
+            }
+            if ($mgContext -and -Not (Test-MgGraphContextForTenant -ExpectedTenantId $AlyaTenantId))
+            {
+                Write-Host "  existing graph context not working for tenant $($AlyaTenantId) - reconnecting" -ForegroundColor $CommandInfo
+                Disconnect-MgGraph -ErrorAction SilentlyContinue | Out-Null
+                $Global:AlyaMgContext = $null
+                $mgContext = $null
+            }
+        }
+
+        if (-Not $mgContext)
+        {
+            & $connectGraph
             $mgContext = Get-MgContext | Where-Object { $_.TenantId -eq $AlyaTenantId } -ErrorAction SilentlyContinue
             if (-Not $Global:AlyaMgContext)
             {
                 #Required after a consent, otherwise you run into a login mess
                 # TODO check bug still there, way to check if consent happended
-                $mgContext = Disconnect-MgGraph
-                if (-Not [string]::IsNullOrEmpty($ClientId)) {
-                    if (-Not [string]::IsNullOrEmpty($ClientCertificateThumbprint)) {
-                        Connect-MGGraph -Environment $AlyaGraphEnvironment -ClientId $ClientId -CertificateThumbprint $ClientCertificateThumbprint -TenantId $AlyaTenantId -NoWelcome
-                    } elseif (-Not [string]::IsNullOrEmpty($ClientCertificateFile) -and $ClientCertificatePassword) {
-                        $cert = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList @($ClientCertificateFile, $ClientCertificatePassword)
-                        Connect-MGGraph -Environment $AlyaGraphEnvironment -ClientId $ClientId -Certificate $cert -TenantId $AlyaTenantId -NoWelcome
-                    } else {
-                        throw "For client authentication, either ClientCertificateThumbprint or ClientCertificateFile with ClientCertificatePassword must be provided."
-                    }
-                } else {
-                    $mgConnectParams = @{
-                        Environment = $AlyaGraphEnvironment
-                        Scopes      = $Scopes
-                        TenantId    = $AlyaTenantId
-                        NoWelcome   = $true
-                    }
-                    if ($null -ne $AlyaGraphAppId) {
-                        $mgConnectParams["ClientId"] = $AlyaGraphAppId
-                    }
-                    if ($DeviceLogin) {
-                        $deviceParamName = Get-DeviceLoginParameter -CmdletName "Connect-MgGraph"
-                        if ($deviceParamName) {
-                            $mgConnectParams[$deviceParamName] = $true
-                        } else {
-                            Write-Warning "Connect-MgGraph does not support device code login on this module version"
-                        }
-                    }
-                    Connect-MGGraph @mgConnectParams
-                }
+                $null = Disconnect-MgGraph
+                & $connectGraph
                 $mgContext = Get-MgContext | Where-Object { $_.TenantId -eq $AlyaTenantId } -ErrorAction SilentlyContinue
                 $Global:AlyaMgContext = $mgContext
             }
@@ -3069,9 +3085,20 @@ function LoginTo-MgGraph(
             }
         }
 
-        if (-Not $mgContext)
+        # Final tenant safeguard: the context must really serve the target tenant.
+        # On mismatch reconnect once; if it still does not match, abort loudly.
+        if ($mgContext -and -Not (Test-MgGraphContextForTenant -ExpectedTenantId $AlyaTenantId))
         {
-            Write-Error "Not logged in to Graph!" -ErrorAction Continue
+            Write-Host "  graph context does not match tenant $($AlyaTenantId) after login - reconnecting once" -ForegroundColor $CommandInfo
+            Disconnect-MgGraph -ErrorAction SilentlyContinue | Out-Null
+            $Global:AlyaMgContext = $null
+            & $connectGraph
+            $mgContext = Get-MgContext | Where-Object { $_.TenantId -eq $AlyaTenantId } -ErrorAction SilentlyContinue
+        }
+
+        if (-Not $mgContext -or -Not (Test-MgGraphContextForTenant -ExpectedTenantId $AlyaTenantId))
+        {
+            Write-Error "Not logged in to Graph for tenant $($AlyaTenantId)!" -ErrorAction Continue
             Exit 1
         }
     }

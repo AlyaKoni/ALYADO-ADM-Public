@@ -180,7 +180,6 @@ Set-AzADUser -UserPrincipalName $CredentialUserName -PasswordPolicy "DisablePass
 
 # Checking users MFA status
 Write-Host "Checking users MFA status" -ForegroundColor $CommandInfo
-$HasEntraIdP1Enabled = $AlyaLicenseType -notin @("BusinessBasic","BusinessStandard","EnterpriseOE1","EnterpriseOE3","EnterpriseOE5","EnterpriseME3orOE3EMSorA3")
 if (-Not $HasEntraIdP1Enabled)
 {
     Write-Warning "Your license plan $AlyaLicenseType does not support Conditional Access."

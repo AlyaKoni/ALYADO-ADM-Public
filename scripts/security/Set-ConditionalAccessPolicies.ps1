@@ -41,6 +41,8 @@
     26.08.2025 Konrad Brunner       Get-MgBetaIdentityConditionalAccessPolicy fix
     28.01.2026 Konrad Brunner       Added new policies and other stuff
     06.02.2026 Konrad Brunner       Added powershell documentation
+    09.12.2026 Konrad Brunner       Added device code flow block policy, fixed legacy auth block grant controls
+    09.12.2026 Konrad Brunner       Ensure group definitions and auto-create missing groups
 
 #>
 
@@ -49,7 +51,7 @@
 Configures and manages Azure AD Conditional Access Policies using Microsoft Graph PowerShell modules.
 
 .DESCRIPTION
-The Set-ConditionalAccessPolicies.ps1 script automates the configuration, creation, and update of Azure AD Conditional Access Policies in a tenant according to the Alya Consulting base configuration standards. It connects to Microsoft Graph, retrieves existing conditional access policies, and applies rules for MFA enforcement, device compliance, session control, and authentication strength. The script also handles inclusion and exclusion of specific user groups, roles, and applications. It supports report-only mode and can optionally update existing policies. Additionally, it checks for required modules, disables Microsoft-managed policies, and ensures security defaults are turned off.
+The Set-ConditionalAccessPolicies.ps1 script automates the configuration, creation, and update of Azure AD Conditional Access Policies in a tenant according to the Alya Consulting base configuration standards. It connects to Microsoft Graph, retrieves existing conditional access policies, and applies rules for MFA enforcement, device compliance, session control, and authentication strength, plus blocking of legacy authentication and device code flow. The device code flow block policy is always created in report-only mode. The script also handles inclusion and exclusion of specific user groups, roles, and applications. It supports report-only mode and can optionally update existing policies. Additionally, it checks for required modules, disables Microsoft-managed policies, and ensures security defaults are turned off. Missing group definitions (NoMfaDefaults, MfaDisabled, LegacyAuth, DeviceCode) are automatically added to data\ConfigureEnv.ps1, and missing security groups are created without members.
 
 .PARAMETER ReportOnly
 Specifies whether the policies should be created in report-only mode. If set to $true, policies are enabled for reporting but not enforced. Default is $true.
@@ -84,6 +86,13 @@ Param(
 
 # Starting Transcript
 Start-Transcript -Path "$($AlyaLogs)\scripts\security\Set-ConditionalAccessPolicies-$($AlyaTimeString).log" | Out-Null
+
+# Checking license for Entra ID P1
+if ($HasEntraIdP1Enabled -ne $true)
+{
+    Write-Warning "Entra ID P1 license is not enabled. Conditional Access policies require Entra ID P1." -ForegroundColor $CommandError
+    exit
+}
 
 # Checking modules
 Write-Host "Checking modules" -ForegroundColor $CommandInfo
@@ -120,6 +129,98 @@ Write-Host "`n`n=====================================================" -Foregrou
 Write-Host "Tenant | Set-ConditionalAccessPolicies | Graph" -ForegroundColor $CommandInfo
 Write-Host "=====================================================`n" -ForegroundColor $CommandInfo
 
+# Ensuring group definitions in ConfigureEnv.ps1
+Write-Host "Ensuring group definitions in ConfigureEnv.ps1" -ForegroundColor $CommandInfo
+$configureEnvPath = ConvertTo-PlatformPath "$AlyaData\ConfigureEnv.ps1"
+$groupDefs = @(
+    @{ Variable = "AlyaNoMfaDefaultsGroupName"; Definition = '$AlyaNoMfaDefaultsGroupName = "$($AlyaCompanyNameShortM365)SG-ADM-NOMFADEFAULTS"'; Value = "$($AlyaCompanyNameShortM365)SG-ADM-NOMFADEFAULTS" },
+    @{ Variable = "AlyaMfaDisabledGroupName"; Definition = '$AlyaMfaDisabledGroupName = "$($AlyaCompanyNameShortM365)SG-ADM-MFADISABLED"'; Value = "$($AlyaCompanyNameShortM365)SG-ADM-MFADISABLED" },
+    @{ Variable = "AlyaLegacyAuthEnabledGroupName"; Definition = '$AlyaLegacyAuthEnabledGroupName = "$($AlyaCompanyNameShortM365)SG-ADM-LEGACYAUTHENABLED"'; Value = "$($AlyaCompanyNameShortM365)SG-ADM-LEGACYAUTHENABLED" },
+    @{ Variable = "AlyaDeviceCodeAuthEnabledGroupName"; Definition = '$AlyaDeviceCodeAuthEnabledGroupName = "$($AlyaCompanyNameShortM365)SG-ADM-DEVICEAUTHENABLED"'; Value = "$($AlyaCompanyNameShortM365)SG-ADM-DEVICEAUTHENABLED" }
+)
+$missingDefs = @()
+foreach ($def in $groupDefs)
+{
+    $currentValue = Get-Variable -Name $def.Variable -ValueOnly -ErrorAction SilentlyContinue
+    if ($null -eq $currentValue -or $currentValue -eq "" -or $currentValue -eq "PleaseSpecify")
+    {
+        $missingDefs += $def
+    }
+}
+if ($missingDefs.Count -gt 0)
+{
+    if (-Not (Test-Path $configureEnvPath))
+    {
+        throw "ConfigureEnv.ps1 not found at '$configureEnvPath'. Cannot ensure group definitions!"
+    }
+    $envContent = [System.IO.File]::ReadAllText($configureEnvPath)
+    $envNewline = "`n"
+    if ($envContent.Contains("`r`n")) { $envNewline = "`r`n" }
+    $toInsert = @()
+    foreach ($def in $missingDefs)
+    {
+        $pattern = '(?m)^\s*\$' + $def.Variable + '\s*=[^\r\n]*'
+        $existing = [regex]::Match($envContent, $pattern)
+        if ($existing.Success)
+        {
+            if ($existing.Value -match "PleaseSpecify" -or $existing.Value -match '=\s*(""|'''')\s*(#.*)?$')
+            {
+                $envContent = $envContent.Remove($existing.Index, $existing.Length).Insert($existing.Index, $def.Definition)
+                Set-Variable -Name $def.Variable -Value $def.Value -Scope Script
+                Write-Host "Ensured group definition $($def.Variable) = $($def.Value)" -ForegroundColor $CommandInfo
+            }
+            else
+            {
+                $fileValue = $existing.Value.Substring($existing.Value.IndexOf("=") + 1).Trim()
+                $fileValue = ($fileValue -replace "#.*$", "").Trim()
+                $fileValue = $fileValue.Trim('"').Trim("'")
+                $fileValue = $ExecutionContext.InvokeCommand.ExpandString($fileValue)
+                Set-Variable -Name $def.Variable -Value $fileValue -Scope Script
+                Write-Host "Adopted group definition $($def.Variable) = $fileValue from ConfigureEnv.ps1" -ForegroundColor $CommandInfo
+            }
+        }
+        else
+        {
+            $toInsert += $def.Definition
+            Set-Variable -Name $def.Variable -Value $def.Value -Scope Script
+            Write-Host "Ensured group definition $($def.Variable) = $($def.Value)" -ForegroundColor $CommandInfo
+        }
+    }
+    if ($toInsert.Count -gt 0)
+    {
+        $insertText = $envNewline + ($toInsert -join $envNewline)
+        $anchor = [regex]::Match($envContent, '(?m)^\s*\$AlyaKeyAuthEnabledGroupName\s*=[^\r\n]*')
+        if ($anchor.Success)
+        {
+            $envContent = $envContent.Insert($anchor.Index + $anchor.Length, $insertText)
+        }
+        else
+        {
+            $section = [regex]::Match($envContent, '(?m)^<#\s*GROUP SETTINGS\s*#>')
+            if (-Not $section.Success)
+            {
+                throw "Neither `$AlyaKeyAuthEnabledGroupName nor '<# GROUP SETTINGS #>' found in '$configureEnvPath'. Cannot ensure group definitions!"
+            }
+            $afterSection = $envContent.Substring($section.Index + $section.Length)
+            $nextHeader = [regex]::Match($afterSection, '(?m)^<#[^\r\n]*#>')
+            if ($nextHeader.Success)
+            {
+                $sectionBody = $afterSection.Substring(0, $nextHeader.Index)
+                $insertPos = $section.Index + $section.Length + $sectionBody.TrimEnd().Length
+                $envContent = $envContent.Insert($insertPos, $insertText)
+            }
+            else
+            {
+                $envContent = $envContent.TrimEnd() + $insertText + $envNewline
+            }
+        }
+    }
+    $bytes = [System.IO.File]::ReadAllBytes($configureEnvPath)
+    $hasBom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
+    [System.IO.File]::WriteAllText($configureEnvPath, $envContent, [System.Text.UTF8Encoding]::new($hasBom))
+    Write-Host "Updated $configureEnvPath" -ForegroundColor $CommandInfo
+}
+
 # Checking intune apps
 Write-Host "Checking intune apps" -ForegroundColor $CommandInfo
 $IntuneApp = Get-MgBetaServicePrincipal -Filter "DisplayName eq 'Microsoft Intune'"
@@ -130,19 +231,30 @@ if ($EnrollmentApp) { $ExcludeApps += $EnrollmentApp.AppId }
 
 # Checking no mfa group
 Write-Host "Checking MFA exclude group" -ForegroundColor $CommandInfo
-if (-Not $AlyaMfaDisabledGroupName -or $AlyaMfaDisabledGroupName -eq "PleaseSpecify")
-{
-    Write-Host "Please specify the AlyaMfaDisabledGroupName variable in data\ConfigureEnv.ps1" -ForegroundColor $CommandError
-    exit 1
-}
-
 $GrpRslt = Get-MgBetaGroup -Filter "DisplayName eq '$($AlyaMfaDisabledGroupName)'"
 if (-Not $GrpRslt)
 {
-    Write-Host "No MFA group '$AlyaMfaDisabledGroupName' not found" -ForegroundColor $CommandError
-    exit 2
+    Write-Warning "Group '$AlyaMfaDisabledGroupName' not found. Creating it now."
+    $GrpRslt = New-MgBetaGroup -Description "MFA is disabled for members in this group" -DisplayName $AlyaMfaDisabledGroupName -GroupTypes @() -MailNickname $AlyaMfaDisabledGroupName -MailEnabled:$false -SecurityEnabled:$true
+    if (-Not $GrpRslt)
+    {
+        throw "Group '$AlyaMfaDisabledGroupName' could not be created!"
+    }
 }
 $ExcludeGroupIdNoMfaCloud = $GrpRslt.Id
+
+# Checking no mfa defaults group
+Write-Host "Checking MFA defaults exclude group" -ForegroundColor $CommandInfo
+$GrpRslt = Get-MgBetaGroup -Filter "DisplayName eq '$($AlyaNoMfaDefaultsGroupName)'"
+if (-Not $GrpRslt)
+{
+    Write-Warning "Group '$AlyaNoMfaDefaultsGroupName' not found. Creating it now."
+    $GrpRslt = New-MgBetaGroup -Description "MFA defaults are disabled for members in this group" -DisplayName $AlyaNoMfaDefaultsGroupName -GroupTypes @() -MailNickname $AlyaNoMfaDefaultsGroupName -MailEnabled:$false -SecurityEnabled:$true
+    if (-Not $GrpRslt)
+    {
+        throw "Group '$AlyaNoMfaDefaultsGroupName' could not be created!"
+    }
+}
 
 $ExcludeGroupIdNoMfaOnPrem = $null
 if ($AlyaMfaDisabledGroupNameOnPrem -and $AlyaMfaDisabledGroupNameOnPrem -ne "PleaseSpecify")
@@ -183,38 +295,55 @@ if ($AlyaMfaEnabledGroupNameOnPrem -and $AlyaMfaEnabledGroupNameOnPrem -ne "Plea
 # Getting role assignments
 Write-Host "Getting role assignments" -ForegroundColor $CommandInfo
 $roleDefs = @(
-    "Global Administrator",
-    "Privileged Role Administrator",
     "Application Administrator",
-    "Azure AD Joined Device Local Administrator",
-    "Azure DevOps Administrator",
-    "Compliance Administrator",
-    "Conditional Access Administrator",
-    "Dynamics 365 Administrator",
-    "Exchange Administrator",
-    "Intune Administrator",
-    "Windows 365 Administrator",
-    "Edge Administrator",
-    "Kaizala Administrator",
-    "License Administrator",
-    "Groups Administrator",
-    "Office Apps Administrator",
-    "Power Platform Administrator",
-    "Printer Administrator",
-    "Privileged Authentication Administrator",
-    "Search Administrator",
-    "Search Administrator",
-    "Service Support Administrator",
-    "Skype for Business Administrator",
-    "SharePoint Administrator",
-    "Teams Administrator",
-    "User Administrator",
     "Application Developer",
     "Attack Payload Author",
     "Attack Simulation Administrator",
-    "Authentication Policy Administrator",
     "Authentication Administrator",
-    "Azure Information Protection Administrator"
+    "Authentication Extensibility Administrator",
+    "Authentication Policy Administrator",
+    "Azure AD Joined Device Local Administrator",
+    "Azure DevOps Administrator",
+    "Azure Information Protection Administrator",
+    "Billing Administrator",
+    "Cloud Application Administrator",
+    "Cloud Device Administrator",
+    "Compliance Administrator",
+    "Conditional Access Administrator",
+    "Domain Name Administrator",
+    "Dynamics 365 Administrator",
+    "Edge Administrator",
+    "Entra Backup Administrator",
+    "Exchange Administrator",
+    "Exchange Recipient Administrator",
+    "Fabric Administrator",
+    "Global Administrator",
+    "Global Secure Access Administrator",
+    "Groups Administrator",
+    "Helpdesk Administrator",
+    "Hybrid Identity Administrator",
+    "Identity Governance Administrator",
+    "Intune Administrator",
+    "Kaizala Administrator",
+    "License Administrator",
+    "Microsoft 365 Backup Administrator",
+    "Microsoft Graph Data Connect Administrator",
+    "Office Apps Administrator",
+    "Password Administrator",
+    "Power Platform Administrator",
+    "Printer Administrator",
+    "Privileged Authentication Administrator",
+    "Privileged Role Administrator",
+    "Search Administrator",
+    "Security Administrator",
+    "Security Operator",
+    "Service Support Administrator",
+    "SharePoint Administrator",
+    "SharePoint Advanced Management Administrator",
+    "Skype for Business Administrator",
+    "Teams Administrator",
+    "User Administrator",
+    "Windows 365 Administrator"
 )
 $IncludeRoleIds = @()
 $ExcludeRoleIds = @()
@@ -275,19 +404,32 @@ if ($null -ne $AlyaKeyAuthEnabledGroupName -and $AlyaKeyAuthEnabledGroupName -ne
 # Checking groups to exclude
 Write-Host "Checking groups to exclude" -ForegroundColor $CommandInfo
 $ExcludeLegAuthGroupId = @()
-if ($null -ne $AlyaLegacyAuthEnabledGroupName -and $AlyaLegacyAuthEnabledGroupName -ne "PleaseSpecify")
+$GrpRslt = Get-MgBetaGroup -Filter "DisplayName eq '$($AlyaLegacyAuthEnabledGroupName)'"
+if (-Not $GrpRslt)
 {
-    $GrpRslt = Get-MgBetaGroup -Filter "DisplayName eq '$($AlyaLegacyAuthEnabledGroupName)'"
+    Write-Warning "Group '$AlyaLegacyAuthEnabledGroupName' not found. Creating it now."
+    $GrpRslt = New-MgBetaGroup -Description "Legacy Auth is not blocked by conditional Access for members in this group" -DisplayName $AlyaLegacyAuthEnabledGroupName -GroupTypes @() -MailNickname $AlyaLegacyAuthEnabledGroupName -MailEnabled:$false -SecurityEnabled:$true
     if (-Not $GrpRslt)
     {
-        throw "Group $AlyaLegacyAuthEnabledGroupName not found!"
+        throw "Group '$AlyaLegacyAuthEnabledGroupName' could not be created!"
     }
-    $ExcludeLegAuthGroupId += $GrpRslt.Id
 }
-else
+$ExcludeLegAuthGroupId += $GrpRslt.Id
+
+# Checking device code group to exclude
+Write-Host "Checking device code group to exclude" -ForegroundColor $CommandInfo
+$ExcludeDeviceCodeGroupId = @()
+$GrpRslt = Get-MgBetaGroup -Filter "DisplayName eq '$($AlyaDeviceCodeAuthEnabledGroupName)'"
+if (-Not $GrpRslt)
 {
-    throw "`$AlyaLegacyAuthEnabledGroupName is not set in ConfigureEnv.ps1. Please set it and rerun this script!"
+    Write-Warning "Group '$AlyaDeviceCodeAuthEnabledGroupName' not found. Creating it now."
+    $GrpRslt = New-MgBetaGroup -Description "Device Auth is not blocked by conditional Access for members in this group" -DisplayName $AlyaDeviceCodeAuthEnabledGroupName -GroupTypes @() -MailNickname $AlyaDeviceCodeAuthEnabledGroupName -MailEnabled:$false -SecurityEnabled:$true
+    if (-Not $GrpRslt)
+    {
+        throw "Group '$AlyaDeviceCodeAuthEnabledGroupName' could not be created!"
+    }
 }
+$ExcludeDeviceCodeGroupId += $GrpRslt.Id
 
 # Getting AuthenticationStrengthPolicy
 Write-Host "Getting AuthenticationStrengthPolicy" -ForegroundColor $CommandInfo
@@ -567,7 +709,7 @@ if (-Not $policyObj)
         -DisplayName "AUTH: Block legacy authentication" `
         -State $procState `
         -Conditions $conditions `
-        -SessionControls $sessioncontrols
+        -GrantControls $grantcontrols
 }
 else
 {
@@ -577,7 +719,48 @@ else
         $policyObj = & $UpdMgCAP -ConditionalAccessPolicyId $policyObj.Id `
             -DisplayName "AUTH: Block legacy authentication" `
             -Conditions $conditions `
-            -SessionControls $sessioncontrols
+            -GrantControls $grantcontrols
+    }
+}
+
+# Checking block device code flow policy
+Write-Host "Checking block device code flow policy" -ForegroundColor $CommandInfo
+$conditions = @{ 
+    Applications = @{
+        includeApplications = "All"
+        excludeApplications = @("01cb2876-7ebd-4aa4-9cc9-d28bd4d359a9") # Device Registration Service
+    }
+    Users = @{
+        includeUsers = "All"
+        excludeGroups = $ExcludeDeviceCodeGroupId
+    }
+    AuthenticationFlows = @{
+        TransferMethods = "deviceCodeFlow"
+    }
+}
+$grantcontrols  = @{
+    BuiltInControls = @("block")
+    Operator = "OR"
+}
+$policyObj = $ActPolicies | Where-Object { $_.DisplayName -eq "AUTH: Block device code flow" }
+if (-Not $policyObj)
+{
+    Write-Warning "Conditional access policy not found. Creating the policy 'AUTH: Block device code flow'"
+    $policyObj = & $NewMgCAP `
+        -DisplayName "AUTH: Block device code flow" `
+        -State "EnabledForReportingButNotEnforced" `
+        -Conditions $conditions `
+        -GrantControls $grantcontrols
+}
+else
+{
+    if ($UpdateExistingPolicies)
+    {
+        Write-Host "Updating policy 'AUTH: Block device code flow'"
+        $policyObj = & $UpdMgCAP -ConditionalAccessPolicyId $policyObj.Id `
+            -DisplayName "AUTH: Block device code flow" `
+            -Conditions $conditions `
+            -GrantControls $grantcontrols
     }
 }
 
@@ -602,7 +785,7 @@ if (-Not $policyObj)
     Write-Warning "Conditional access policy not found. Creating the policy 'DEV: Requires Compliance'"
     $policyObj = & $NewMgCAP `
         -DisplayName "DEV: Requires Compliance" `
-        -State $procState `
+        -State "EnabledForReportingButNotEnforced" `
         -Conditions $conditions `
         -GrantControls $grantcontrols
 }
@@ -702,7 +885,7 @@ Write-Host "Disabling microsoft managed policies" -ForegroundColor $CommandInfo
 $msftPolicies = $ActPolicies | Where-Object { $_.DisplayName -like "Microsoft-managed:*" }
 foreach($policy in $msftPolicies)
 {
-    if ($policy.State -ne "disabled")
+    if ($policy.State -ne "disabled" -and $policy.State -ne "EnabledForReportingButNotEnforced")
     {
         Write-Host "Disabling policy $($policy.DisplayName)" -ForegroundColor $CommandInfo
         if ($UpdateExistingPolicies)
@@ -723,8 +906,8 @@ Stop-Transcript
 # SIG # Begin signature block
 # MII2OwYJKoZIhvcNAQcCoII2LDCCNigCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCC+IEPd1OF5nLo7
-# h+DBI1pEROs2V1FrJeFoRyN7Aom3EaCCFIswggWiMIIEiqADAgECAhB4AxhCRXCK
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDoEak85B8ERSDU
+# k60TUyuvCnEPPoyWTpCiZR92b9ykLaCCFIswggWiMIIEiqADAgECAhB4AxhCRXCK
 # Qc9vAbjutKlUMA0GCSqGSIb3DQEBDAUAMEwxIDAeBgNVBAsTF0dsb2JhbFNpZ24g
 # Um9vdCBDQSAtIFIzMRMwEQYDVQQKEwpHbG9iYWxTaWduMRMwEQYDVQQDEwpHbG9i
 # YWxTaWduMB4XDTIwMDcyODAwMDAwMFoXDTI5MDMxODAwMDAwMFowUzELMAkGA1UE
@@ -838,42 +1021,42 @@ Stop-Transcript
 # YWxTaWduIG52LXNhMTIwMAYDVQQDEylHbG9iYWxTaWduIEdDQyBSNDUgRVYgQ29k
 # ZVNpZ25pbmcgQ0EgMjAyMAIMH+53SDrThh8z+1XlMA0GCWCGSAFlAwQCAQUAoHww
 # EAYKKwYBBAGCNwIBDDECMAAwGQYJKoZIhvcNAQkDMQwGCisGAQQBgjcCAQQwHAYK
-# KwYBBAGCNwIBCzEOMAwGCisGAQQBgjcCARUwLwYJKoZIhvcNAQkEMSIEIHN+zz5z
-# 2Pi1jf7bTOtRk5Am3rbKzHYbpGs8uMfGyun8MA0GCSqGSIb3DQEBAQUABIICAJyB
-# UW29Rzxrbq3lZ5FVwAYS3tC6KkgDw0G0SRQy+6mZD/MKu4cnu2I9gy9p9e1jLpw2
-# LYF/tBNaEonNZkBzvF7ZpjS/91RxPlv0Dy3MAdkNIOCX2poa3bgZSS9j7IPf0/FV
-# kNcTu/3m3V9U4O3Ac6cNAfUZE+bUQgmN2kpuONVaLluXRF00H1Jh8MAc+efa5xdk
-# E5QZF2buD1C8V7R3Z0wLHh9W84gg4L8ro8ca4ntNLrjXDuNcW9ABBUohUyiGjZaT
-# 6qFwT2wKRFFypdsz6LtlGNY0NOL0MrYXZiOWer8nRE2zRhISzPGgSEdoDQhWnlMA
-# xIYQ4aDAcVi1b0oNblg+aGt87COwEHdZ/tehWk/uoY7VgVg6TPP6ao3EIKxZh+bR
-# kOLYNbT4CAawPD8Oqb4ww+hsjNffnu7N8hdHVIVb0a2DvFcmR4axHaai3dyP+F1b
-# Gn5FcF/I4IKkuxG37w+NXs53srGfve1JosNeAjE7GtFxDsqXajoZe3Q3+jrwxhqz
-# SpibrmndqcjhRZgLwdTjJTIpCbaTLhryPZRf3Nt8o7RuUSavYD1hF2DnBIORxWtt
-# Iu8/jPNhYkUsPgtpNdILWTR/DpcyyjtNxHYZIMLIVdaQcfxlpxoGgFfMvvTGhJkb
-# vTWxiQnrNtQXxqPkbEwVAtMZ0k1bsn8+1rbCqCmYoYId7TCCHekGCisGAQQBgjcD
+# KwYBBAGCNwIBCzEOMAwGCisGAQQBgjcCARUwLwYJKoZIhvcNAQkEMSIEIDZ04ZCC
+# t9Jes772/nr3dS/Rkm6mMoyCMpyxcVApaOrtMA0GCSqGSIb3DQEBAQUABIICAK6r
+# aaX5D82qAN8wrKSmSvzlvdgzglAlhlbjm/X/IwR7y7VonDGEkAWWLQhoLhobGzDd
+# tbQjcXgCUzGAlM+PIFJF4Z9OvhBCBNA/MjzJ+r4hbfiVyTOwWrLKED0fELAqS5dz
+# qm4naEkGat5lXRHJvWo+wJvXrXWxskSFWB42x2HkZjZgY6J7wz/AgSYlYgD1sL2J
+# 3ZAOxt+HvMt1+QXiztBUnNjbD+yi+3I9yuTdzCucP3NxKDvLxd1RZX+Vlo4c0st+
+# D2AeqWF5Wgb3XZCemwJmOoZdeeOCTb8DOb2glsXUWKKD9lZT1fV3jkf3DHtSrJzu
+# FxAexbzLgxSi+1wbdDZNSTNql9I4NL3L2Qpo/NZKQonLGD3HxIW3cNQmhsvYx5sq
+# +H0IKKKaBeQfIjKQhKOzARvfocVMHemkHV13i/ui3CxQEEbZESVUb15870F6sDJs
+# YzXuIrglh8wz4ZyUN2eQgPJcF6Q/dgo+J/qHtiFVRjHkzoNA+kotgey2N4XHoKQ9
+# tfkVjd2VIlNynV8RwbFTW7gXAq8R3bGaJ13rjJpY6MqSoZLCBxukq2VKSuVXLhhv
+# tZKmM6Niurb0QXVY1AiaQGod6F54VWRqMo4pqBw9YnWo6dFozNhhr3aLup8n64sm
+# gkL5OSZGFR8xLkgYk21ZqhXWcJBW/Ch84KDG5E15oYId7TCCHekGCisGAQQBgjcD
 # AwExgh3ZMIId1QYJKoZIhvcNAQcCoIIdxjCCHcICAQMxDTALBglghkgBZQMEAgIw
 # geQGCyqGSIb3DQEJEAEEoIHUBIHRMIHOAgEBBgsrBgEEAaAyAgMCAjAxMA0GCWCG
-# SAFlAwQCAQUABCB+lV/8zGOowjGQjJTdfPIalDNnyayhf/L6pat2ADG9hAIUbDJ5
-# D5de0ZDVxk5rdwN9cmnV9X4YDzIwMjYwODI5MTUzMDU5WjADAgEBoF2kWzBZMQsw
+# SAFlAwQCAQUABCCBA2mKp6vki9J548OG9PMrnyy3+vyjZ6+VzXKy492HwAIUcFDp
+# 16kvRCSI1SctS7kMNvUkZs8YDzIwMjYxMjA5MDkzNDMxWjADAgEBoF2kWzBZMQsw
 # CQYDVQQGEwJCRTEZMBcGA1UEChMQR2xvYmFsU2lnbiBudi1zYTEvMC0GA1UEAxMm
-# R2xvYmFsc2lnbiBSNDUgVFNBIGZvciBDb2RlU2lnbiAyMDI1MTCgghlgMIIGijCC
-# BHKgAwIBAgIRAIRyP8GVzBbx2yui9mDfK+QwDQYJKoZIhvcNAQEMBQAwXjELMAkG
+# R2xvYmFsc2lnbiBSNDUgVFNBIGZvciBDb2RlU2lnbiAyMDI2MTCgghlgMIIGijCC
+# BHKgAwIBAgIRAIbdZlhVqkp1Nz9GwRvGNnowDQYJKoZIhvcNAQEMBQAwXjELMAkG
 # A1UEBhMCQkUxGTAXBgNVBAoTEEdsb2JhbFNpZ24gbnYtc2ExNDAyBgNVBAMTK0ds
-# b2JhbFNpZ24gT2ZmbGluZSBSNDUgVGltZXN0YW1waW5nIENBIDIwMjUwHhcNMjUx
-# MDE1MDcyNTA0WhcNMzcwMTEwMDAwMDAwWjBZMQswCQYDVQQGEwJCRTEZMBcGA1UE
+# b2JhbFNpZ24gT2ZmbGluZSBSNDUgVGltZXN0YW1waW5nIENBIDIwMjUwHhcNMjYx
+# MDIyMDkyNzI4WhcNMzgwMTE3MDAwMDAwWjBZMQswCQYDVQQGEwJCRTEZMBcGA1UE
 # ChMQR2xvYmFsU2lnbiBudi1zYTEvMC0GA1UEAxMmR2xvYmFsc2lnbiBSNDUgVFNB
-# IGZvciBDb2RlU2lnbiAyMDI1MTAwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGK
-# AoIBgQDRSo2hjYZASCijCQSc2RMQPPKojE/xf4Uija2JnsJ7Snl2gDoxKjQ9HcU6
-# rVD8pgy1sBKdVxtLLFhY3gzY/PA2iwIs6ZzCnxshtjShsN1RyzRrzc4Fq+0xQx6q
-# ADUMn96mqHE/0ok53DPbmpBkkUDytGM79nQfw9WVymYgA+TkbA0/QOmPNNJIZ6Cj
-# X0t3wJfhL0caiXthBBMEWKxT5v2U7ZRbCq/DVDXA9oX1iFVBVaBpx57MLL00nyHu
-# x0InYS7Rr54M3tNhm7+0maxpyTFa51uY1PHtTJMup/l3RGooQ5YweCH2hDoUNwKO
-# C7QkFbklhPdq27EXkueg8qLOnRDmVO1r+B1yMAbl6QuV0L+OPB1SKBAPpmIFklmJ
-# 0SoibbUqxsTzejjdI+ywQLUcXilogwKWsJ46h6wjlU5AVqT7FEBYzWCTt6hf7SLQ
-# bPGs02Ba8oaaNfo0SL+aApN94luEB/wuE1lgptrckLzbQlCp56OgkAJYpqYuui+T
-# fueCIU0CAwEAAaOCAcYwggHCMA4GA1UdDwEB/wQEAwIHgDAWBgNVHSUBAf8EDDAK
-# BggrBgEFBQcDCDAMBgNVHRMBAf8EAjAAMB0GA1UdDgQWBBQy+tPhB2gnkGsI0j8d
-# PIxlNigGGTAfBgNVHSMEGDAWgBR3AjsBMQ8edHfDSMjDB2NViKU7ojCBpQYIKwYB
+# IGZvciBDb2RlU2lnbiAyMDI2MTAwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGK
+# AoIBgQCfPFHiES65Z5rIUbMftkObBF2NDVWSFgUldV4gCL34MaybU3gX11HfgXmO
+# TMSf7uj7nV/tmD5XONg8M/GU5/ibXX1WowFeXWmP0Kog8tsqle1LEp8Um9I/fcsI
+# QnH0L9GHms599/aAx6bufG8z5slQdBogu3dx8gM5SDrMBaNqoETGLGL2GhjnU3hS
+# sDTvmQNzVldFipsIBk8PjthqfkhFtYGQcF+9Qa35Fsd3CEzTKFy+XRn7L7GHHCvT
+# QErRHOdxw5m4AB2rl2+r9bzxLlKHa88E1b5PSrTIrwflY4aXqhWih+1ZnRP2V83f
+# QFH1kbDGjhhEa80VW/1h2HLhcXyWfFlRQk09/B8wC9UZEwCRehJLbaCfAf1y/KqO
+# S2Ao6cDfPE5ENxXIm6KNRXTPgG1CV2TBbEhfkmKetduLaPi2tEG/+5+qMcnucNAO
+# JYTBQ4A6lcdVXAQbKZD3cYa1H113abUdsGwaKJm8tLhnrXT4GvUwNba3NufQoomI
+# fmnb/NcCAwEAAaOCAcYwggHCMA4GA1UdDwEB/wQEAwIHgDAWBgNVHSUBAf8EDDAK
+# BggrBgEFBQcDCDAMBgNVHRMBAf8EAjAAMB0GA1UdDgQWBBSMpqzuFGrBci3ySycG
+# atwuwl5HxjAfBgNVHSMEGDAWgBR3AjsBMQ8edHfDSMjDB2NViKU7ojCBpQYIKwYB
 # BQUHAQEEgZgwgZUwQgYIKwYBBQUHMAGGNmh0dHA6Ly9vY3NwLmdsb2JhbHNpZ24u
 # Y29tL2dzb2ZmbGluZXI0NXRpbWVzdGFtcGNhMjAyNTBPBggrBgEFBQcwAoZDaHR0
 # cDovL3NlY3VyZS5nbG9iYWxzaWduLmNvbS9jYWNlcnQvZ3NvZmZsaW5lcjQ1dGlt
@@ -881,17 +1064,17 @@ Stop-Transcript
 # b2JhbHNpZ24uY29tL2dzb2ZmbGluZXI0NXRpbWVzdGFtcGNhMjAyNS5jcmwwVgYD
 # VR0gBE8wTTAIBgZngQwBBAIwQQYJKwYBBAGgMgEeMDQwMgYIKwYBBQUHAgEWJmh0
 # dHBzOi8vd3d3Lmdsb2JhbHNpZ24uY29tL3JlcG9zaXRvcnkvMA0GCSqGSIb3DQEB
-# DAUAA4ICAQCOrnCmj0eGkYpuniz6/WFm91s6KjnhkMKYlbcftgpMBtlhysVniEOf
-# BvhcvoFQw4AOHG9NRVvZpkBnag5Dt1HM3Jg21gRVCBwFyP1ET8IDxoflYx5OD4SC
-# NLHs6vCg6rFkNT81v9Zy8u0xXy3WboN5iK/SbTmLGqCrAGJihLLrfIhvddwVrdBy
-# iHteLxgjugT6JQogCSoBF2JqmH0ZBCl515btbTuWZLrQUs5vvl2o98Mdju9yyJRW
-# LzPVcUkRk9d8xBBi638FBOAuo3fcyThGcne7wUOa+TghhwIHbZ3pxTYpgo5cCxEZ
-# sH8EXwiTUTwHf0qesssg/2XdcGH7s0AR4TyOJ2QnAayYOAM/XOBxNzURQg4mhMdP
-# L/F8VCMKj3koJaVcx2akh0B82le/aBU8q2Oa++OwOwiHF5e+f9m+yhyYbwGSogWI
-# V3hgRl+VyKrch8gv35FHr/cVz8n0/CPGRXGiYJZ7P1wOOgYdkMD2iDKVYQby5Ix/
-# xCB0/lSKLnqEoFezfmnCJbGgACVswMsxhJEUjtxEcQc9afalne+IOts0v/yCRikJ
-# snmVbS0x50Dk2OH+VCiU9s/XyzgfC7WzrtQ5diIdc2Ksi3JMTJm4a0LiEIZWitD5
-# +6PokOkQ8+35TsHOwUhs87I/yyJjlIZpAV4Of1/JN8bWVB3Edm4WzjCCBqAwggSI
+# DAUAA4ICAQBD+3HF2/927RAe7SYycVg1Np6s7Nf6GEYVJE0OC26IiS/BuqD+gdOg
+# AhKR+Xx41WefiBSQiMLi35arnuGRq5UAo9uUJtwk7iEd9Nvfxz1sTCKM0HeuEgjH
+# 0WI6wjtrGshHNC8lKqz/7q/qZR8HTZoKGXvMaSgHUXSQ+9AZURA/nIfLAhB/a98v
+# 1/w2XjCUVjUCC5poz0eUj2qeMKxz9h4XZW0cHu34yODeLKZLrxr6d7mn22coVuKH
+# VK4UkrFOKcNoZ+JUApXao7uBIRw0MF7956cyRCcHPn1kjVVQ1FT4qDIc8EV92C/m
+# J4pAekOv4co6RLE9AE6y3tjvGTxuG6hEObE752Ll3DLOC02UN4AEOxcXsAjcLmO5
+# 4XpXdyd4I3ENhoe37hFWjbrIC/z3OMbDBK0pXR7kzw/YlocChy4vzR/qUwGghRAt
+# oOeVdfHTK8hkGOzm1sTM7wb812Sy3Bf4k+HMzBhffvqFw8pe3IZfjcAiCxFZd6OJ
+# nCBtopWfveDlX/bN2XWSYuC+GFzAEa0jA3pC1WLYryZ3D1LBJ86uCVLgGXaGPDoJ
+# cAWR9RGDk7GFiPagFX50UZFUcfBez3A2kK8rpcjWti7UxDM0HKSVlt57sqhw0HQ1
+# kVHneqRzDvz5BnElT+5vmxPdqxhB+sdfew0UBmeOjHa9BSuqyx6qDDCCBqAwggSI
 # oAMCAQICEQCD2oY3t58MhAyUe4QKUngfMA0GCSqGSIb3DQEBDAUAMFMxCzAJBgNV
 # BAYTAkJFMRkwFwYDVQQKExBHbG9iYWxTaWduIG52LXNhMSkwJwYDVQQDEyBHbG9i
 # YWxTaWduIFRpbWVzdGFtcGluZyBSb290IFI0NTAeFw0yNTA3MTYwMzA1MDRaFw00
@@ -994,21 +1177,21 @@ Stop-Transcript
 # 4fVmR3l31VRbH60kN8tFWk6gREjI2LCZxRWECfbWSUnAZbjmGnFuoKjxguhFPmzW
 # AtcKZ4MFWsmkEDGCA2EwggNdAgEBMHMwXjELMAkGA1UEBhMCQkUxGTAXBgNVBAoT
 # EEdsb2JhbFNpZ24gbnYtc2ExNDAyBgNVBAMTK0dsb2JhbFNpZ24gT2ZmbGluZSBS
-# NDUgVGltZXN0YW1waW5nIENBIDIwMjUCEQCEcj/BlcwW8dsrovZg3yvkMAsGCWCG
+# NDUgVGltZXN0YW1waW5nIENBIDIwMjUCEQCG3WZYVapKdTc/RsEbxjZ6MAsGCWCG
 # SAFlAwQCAqCCAUEwGgYJKoZIhvcNAQkDMQ0GCyqGSIb3DQEJEAEEMCsGCSqGSIb3
 # DQEJNDEeMBwwCwYJYIZIAWUDBAICoQ0GCSqGSIb3DQEBDAUAMD8GCSqGSIb3DQEJ
-# BDEyBDBNFoyuSX3tYekro0g+TEYGgq5tgE5HVUTnmDDtyeV2r8djAIIB9wOG4m5o
-# OnpkXZ8wgbQGCyqGSIb3DQEJEAIvMYGkMIGhMIGeMIGbBCCDKtcuUj/erIP6RpS8
-# 58bMJhdkiChmVmWIyK3KOoOFUTB3MGKkYDBeMQswCQYDVQQGEwJCRTEZMBcGA1UE
+# BDEyBDCkQ3GXGJ6OZzbB9uU1jFtkL3Gph0dss2ZHtiJ1IHxw9r/gB7ZrReVL1DUy
+# RdnvMI4wgbQGCyqGSIb3DQEJEAIvMYGkMIGhMIGeMIGbBCCghDHv7c8v8oswvL+j
+# UVXYRDXjMG40Mj0WjWCq88NCFDB3MGKkYDBeMQswCQYDVQQGEwJCRTEZMBcGA1UE
 # ChMQR2xvYmFsU2lnbiBudi1zYTE0MDIGA1UEAxMrR2xvYmFsU2lnbiBPZmZsaW5l
-# IFI0NSBUaW1lc3RhbXBpbmcgQ0EgMjAyNQIRAIRyP8GVzBbx2yui9mDfK+QwDQYJ
-# KoZIhvcNAQEMBQAEggGABYeodfErk1XdVI1xinqeyyLByEd4GNtkJ/WrpyDIJqDJ
-# GJqFHdb2oEycY1O+Y2ivkwMtuuWMK9SwfoWAbY8HCX4WiVrsCxina93v62T9aJn7
-# nxx4oDjPLp+UE924ZvwjMGy6yJ6Lg89566N4ZNmGkq4sFmxv9tDeJSjL4aERw0fT
-# p/Eq2AKaH4+G6aQe03srhcmN+x0TzB/dVgO0F2v6pqYftZ1vncSRuAvLVUduZfsY
-# LZuEdoHbyQ+JLkEhP9zls//wY40leZi+Sm73x/XkR9K4CAnBfxPAPjKbrM8u4ji9
-# 0pC6zm0/OCMk1QnUASpqzX67CFTWCcVwwUVCbwMZ78/JirKCRZWaffD2Tr0Zer2q
-# +4zCefkc2TUCFC1XQIQCK8mWLHrsGPKunNWAG747VrGipqQYc0VMa3t0Twvhiqk2
-# 1TVehh04BxXESfNQKpFBcsVFQxxg2UaiCuWSHo+RRYrW5oLOfd4Ff/NFn/rXRotI
-# Ch8qXU1vpu96smQoU2Em
+# IFI0NSBUaW1lc3RhbXBpbmcgQ0EgMjAyNQIRAIbdZlhVqkp1Nz9GwRvGNnowDQYJ
+# KoZIhvcNAQEMBQAEggGAC1coCa8CHsx4x3nnKqeumHEb2UxaDA8T6AKHcTRUXMmL
+# NBMSTs+r1sP84ZN5tSq0ye6ET2sz7mvodxcn4jDuQGu0eIzyrYRR1k2juv9OcL7i
+# RLbKIwoKtjJxXJbWpQeWLuVtCaeiVWmOt19s7HLBQlB4pIH8hkjRX7fR5559yPa2
+# GtqdaNOIU7LOlzMvcpR/aH+XYcOkvK1VCqw1hFynCFWFTZmXSgaGIi5uzxWxO/zi
+# plAWJsXqFlLtdsG1trLOFYwFmzP8qr9bUjdrijr5CHavItjGQkwUWX1twukqrggF
+# HjAyPvcrAHXINpnsNtcTC3EVGe07tHFR0mi9vMrQztbsKR2kO/rC4/rwJ0R8jIME
+# sECgmZUJhCOxXg2L+56CS4OKlMZw6qxFqXzQtOoGBOANueqnc17kfkEMcdFmdN/B
+# zPxk1YXbISqzua/cCMLBv2lMdVQK8CY9njcEt3DEm5XdQY4QDyVovr8m0V0GUoBu
+# dDz9tWTm8AiOooqnpP+Q
 # SIG # End signature block

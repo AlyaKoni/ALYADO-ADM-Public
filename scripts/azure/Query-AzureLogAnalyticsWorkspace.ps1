@@ -32,6 +32,7 @@
     ---------- -------------------- ----------------------------
     27.05.2026 Konrad Brunner       Initial Version
     02.11.2026 Konrad Brunner       Fixed default value resolution for empty parameter strings (IsNullOrWhiteSpace)
+    09.12.2026 Konrad Brunner       Replaced Invoke-AzOperationalInsightsQuery (ARM api-version 2020-08-01 -> BadRequest/NoRegisteredProviderFound) with Invoke-AzRestMethod against api-version 2017-10-01; rows converted to PSObject with column names (.Results compatible)
 
 #>
 
@@ -41,9 +42,15 @@ Queries an Azure Log Analytics Workspace.
 
 .DESCRIPTION
 The Query-AzureLogAnalyticsWorkspace.ps1 script automates the process of querying an Azure Log Analytics workspace.
+The query is sent via Invoke-AzRestMethod against the ARM query API with api-version=2017-10-01.
+(Invoke-AzOperationalInsightsQuery uses api-version=2020-08-01, which the resource provider rejects
+with BadRequest/NoRegisteredProviderFound in these regions; Az.OperationalInsights 3.4.1 is the latest
+available module, so no module update fixes this.)
 
 .OUTPUTS
-Generates a PowerShell transcript log of the execution and displays the results of the query.
+With -PassThru: an object with a Results property containing one PSObject per row, each property named
+after the query column (compatible with Invoke-AzOperationalInsightsQuery .Results). Without -PassThru:
+the same object serialized as JSON. A PowerShell transcript log of the execution is generated.
 
 .EXAMPLE
 PS> .\Query-AzureLogAnalyticsWorkspace.ps1
@@ -118,7 +125,36 @@ if (-Not $LogAnaWrkspc)
     throw "Log analytics workspace $LogAnaWrkspcName not found."
 }
 
-$kqlQuery = Invoke-AzOperationalInsightsQuery -WorkspaceId $LogAnaWrkspc.CustomerID -Query $Query
+# Query via ARM REST with api-version=2017-10-01 (supported version). Invoke-AzOperationalInsightsQuery
+# uses api-version=2020-08-01, which the resource provider rejects (BadRequest/NoRegisteredProviderFound).
+$subscriptionId = $Context.Subscription.Id
+$queryUri = "https://management.azure.com/subscriptions/$subscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.OperationalInsights/workspaces/$LogAnaWrkspcName/query?api-version=2017-10-01"
+$payload = @{ query = $Query } | ConvertTo-Json -Compress
+$response = Invoke-AzRestMethod -Method Post -Uri $queryUri -Payload $payload
+if ($response.StatusCode -lt 200 -or $response.StatusCode -ge 300)
+{
+    throw "Log Analytics query failed with status $($response.StatusCode): $($response.Content)"
+}
+$queryResult = $response.Content | ConvertFrom-Json
+
+# REST rows are arrays; convert to PSObject rows with column names so existing consumers
+# (Invoke-AzOperationalInsightsQuery .Results shape) keep working.
+$rows = @()
+$tables = @($queryResult.tables)
+if ($tables.Count -gt 0)
+{
+    $columns = @($tables[0].columns)
+    foreach ($row in @($tables[0].rows))
+    {
+        $rowObj = [ordered]@{}
+        for ($i = 0; $i -lt $columns.Count; $i++)
+        {
+            $rowObj[$columns[$i].name] = $row[$i]
+        }
+        $rows += [pscustomobject]$rowObj
+    }
+}
+$kqlQuery = [pscustomobject]@{ Results = $rows }
 if ($PassThru)
 {
     return $kqlQuery
