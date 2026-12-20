@@ -38,6 +38,7 @@
     06.02.2026 Konrad Brunner       Added powershell documentation
     19.10.2026 Konrad Brunner       Skip _* directories (shared resources like _Shared are not apps)
     20.10.2026 Konrad Brunner       EXE version detection: FileVersionRaw 0.0.0.0 counts as not found (missing PE version resource, e.g. VLC NSIS stub) so the file name regex applies; file name match requires at least two components before the [Version] cast; version gate before the detection write: missing, unparseable or 0.0.0.0 versions abort the upload with an exception (decision Koni 20.10.2026)
+    13.12.2026 Konrad Brunner       Custom script detection: DetectionScript.ps1 in the app folder replaces file/registry detection rules (##VERSION## placeholder injected), e.g. for MSIX apps with in-place auto-update (Claude Desktop)
 
 #>
 
@@ -690,6 +691,44 @@ foreach($packageDir in $packages)
                 }
             }
         }
+    }
+
+    # Custom script detection (e.g. MSIX apps with in-place auto-update like Claude Desktop):
+    # A DetectionScript.ps1 in the app folder replaces the file/registry detection rules.
+    # The ##VERSION## placeholder is replaced with the determined detection version.
+    # The script runs in the app install context; detection contract: exit 0 + STDOUT = installed.
+    $detectionScriptPath = Join-Path $packageDir.FullName "DetectionScript.ps1"
+    if (Test-Path $detectionScriptPath)
+    {
+        Write-Host "    using custom detection script: DetectionScript.ps1"
+        $detectContent = Get-Content -Path $detectionScriptPath -Encoding $AlyaUtf8Encoding -Raw
+        $sigBlockLoc = $detectContent.IndexOf("# SIG #")
+        if ($sigBlockLoc -gt 0)
+        {
+            # There is a signature block, better removing it because it will invalidate
+            $detectContent = $detectContent.Substring(0, $sigBlockLoc)
+        }
+        $detectContent = $detectContent.Replace("##VERSION##", ([Version]$detectionVersion).ToString())
+        $scriptContent = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($detectContent))
+        $appConfig.detectionRules = @(
+            @{
+                "@odata.type" = "#microsoft.graph.win32LobAppPowerShellScriptDetection"
+                "enforceSignatureCheck" = $false
+                "runAs32Bit" = $false
+                "scriptContent" = $scriptContent
+            }
+        )
+        $appConfig.rules = @(
+            @{
+                "@odata.type" = "#microsoft.graph.win32LobAppPowerShellScriptRule"
+                "ruleType" = "detection"
+                "enforceSignatureCheck" = $false
+                "runAs32Bit" = $false
+                "scriptContent" = $scriptContent
+                "operationType" = "notConfigured"
+                "operator" = "notConfigured"
+            }
+        )
     }
 
     $logo = Get-ChildItem -Path $packageDir.FullName -Filter "Logo.*"
